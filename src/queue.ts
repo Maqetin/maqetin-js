@@ -1,7 +1,7 @@
 import { MAX_BATCH_BYTES } from './limits.js';
 import type { GatewayReason } from './reason.js';
 import { clearTimer, setTimer, sleep } from './runtime.js';
-import type { IdentityTokenCode } from './token.js';
+import { type IdentityTokenCode, isIdentityTokenCode, type TOKEN_REQUIRED } from './token.js';
 import type { MaqetinError } from './types.js';
 
 /**
@@ -27,8 +27,11 @@ export type SendResult =
   | { kind: 'ok' }
   | { kind: 'retry'; status?: number; retryAfterMs?: number; reason?: GatewayReason }
   | { kind: 'reject'; status: number; reason?: GatewayReason }
-  /** The batch's user needs an identity token (none yet, or the gateway refused `token`): keep it until `hold` decides. */
-  | { kind: 'hold'; ask: 'missing' | IdentityTokenCode; token?: string };
+  /**
+   * The batch's user needs an identity token (none yet, the gateway refused `token`, or it requires one and none was
+   * sent): keep it until `hold` decides.
+   */
+  | { kind: 'hold'; ask: 'missing' | IdentityTokenCode | typeof TOKEN_REQUIRED; token?: string };
 
 type Held = Extract<SendResult, { kind: 'hold' }>;
 
@@ -174,7 +177,7 @@ export class EventQueue {
       if (result.kind === 'hold') {
         // A refused token is retried with backoff and at most maxRetries times: a host that mints a token the gateway
         // always refuses (a wrong signing key) must not loop.
-        if (result.ask !== 'missing') {
+        if (isIdentityTokenCode(result.ask)) {
           refusals += 1;
           if (refusals > this.#o.maxRetries) {
             this.#o.onError({
@@ -193,6 +196,7 @@ export class EventQueue {
           this.#o.onError({
             kind: 'identity',
             message: `a batch held for an identity token was dropped: ${outcome.drop}`,
+            ...(result.ask === 'missing' ? {} : { status: 401, error: result.ask }),
             dropped: batch.length,
           });
           return;

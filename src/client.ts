@@ -27,7 +27,12 @@ import {
   uuid,
   withTimeout,
 } from './runtime.js';
-import { type IdentityToken, isIdentityTokenCode, readIdentityToken } from './token.js';
+import {
+  type IdentityToken,
+  isIdentityTokenCode,
+  readIdentityToken,
+  TOKEN_REQUIRED,
+} from './token.js';
 import { trackProblem } from './track.js';
 import type {
   Channel,
@@ -236,7 +241,7 @@ export class MaqetinClient {
     this.#queue = new EventQueue({
       send: (items) => this.#send(items),
       decide: (userId, held) => this.#decide(userId, held),
-      ask: (userId, held) => this.#ask(userId, held.ask),
+      ask: (userId, held) => held.ask !== TOKEN_REQUIRED && this.#ask(userId, held.ask),
       gaveUp: (userId) => {
         if (userId === this.#userId && this.#token?.sub !== userId) this.#noTokenFor = userId;
       },
@@ -467,7 +472,10 @@ export class MaqetinClient {
   /**
    * A held batch goes again once a token for its user is here that is not the one refused. A batch waiting for its first
    * token is sent without one once no token can come (its user is gone or the client is closing), as with no callback.
-   * A batch whose token the gateway refused is dropped then, and at once when there is no callback to ask.
+   * A batch whose token the gateway refused is dropped then, and at once when there is no callback to ask. A batch the
+   * gateway refused for having no token was sent without one because none could come (no callback, the host gave up, its
+   * user is gone or is not the identified user): it is sent again if a token for its user is here now, else dropped at
+   * once, never asked for again.
    */
   #decide(userId: string | undefined, held: Held): HoldDecision {
     const token = this.#token;
@@ -476,6 +484,10 @@ export class MaqetinClient {
     const gone = this.#closed || userId === undefined || userId !== this.#userId;
     if (held.ask === 'missing') return gone ? { resend: true } : 'wait';
     if (this.#closed) return { drop: 'the client was closed' };
+    if (held.ask === TOKEN_REQUIRED)
+      return {
+        drop: 'the gateway requires an identity token for its user (token_required) and none is set',
+      };
     if (gone) return { drop: 'its user is no longer the identified user' };
     if (this.#onTokenNeeded === undefined)
       return {
@@ -555,6 +567,13 @@ export class MaqetinClient {
     );
     if (res.status === 401 && isIdentityTokenCode(reason.error))
       return { kind: 'hold', ask: reason.error, ...(token === undefined ? {} : { token }) };
+    if (
+      res.status === 401 &&
+      reason.error === TOKEN_REQUIRED &&
+      user !== undefined &&
+      token === undefined
+    )
+      return { kind: 'hold', ask: TOKEN_REQUIRED };
     if (res.status === 429 || res.status >= 500) {
       const retryAfter = Number(res.headers.get('retry-after'));
       return {

@@ -54,12 +54,19 @@ export type QueueItem = IdentifyItem | TrackItem;
 
 /** Everything the SDK drops is reported here: it never drops silently. */
 export interface MaqetinError {
-  /** `identity`: calls held for an identity token that could no longer come (`reset()`, another user, `close()`). */
+  /**
+   * `identity`: calls held for an identity token that could no longer come (`reset()`, another user, `close()`), whose
+   * token the gateway kept refusing, or that the gateway refused for having none (`token_required`). When the gateway
+   * refused them, `status` is 401 and `error` its code.
+   */
   kind: 'rejected' | 'retries_exhausted' | 'queue_full' | 'invalid_call' | 'closed' | 'identity';
   message: string;
   /** HTTP status, when the gateway answered. */
   status?: number;
-  /** The gateway's reason, when it gave one: `unauthorized`, `invalid payload`, `rate limited`, `unavailable`... */
+  /**
+   * The gateway's reason, when it gave one: `unauthorized`, `invalid payload`, `rate limited`, `unavailable`..., or an
+   * identity token code (`token_expired`, `token_required`...).
+   */
   error?: string;
   /** Where in the batch the gateway found the problem (for `invalid payload` and `event too large`). */
   at?: string[];

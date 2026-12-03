@@ -12,6 +12,9 @@ export const IDENTITY_TOKEN_CODES = [
 
 export type IdentityTokenCode = (typeof IDENTITY_TOKEN_CODES)[number];
 
+/** The 401 code for a batch that names a user and carries no token, in a workspace that requires one. */
+export const TOKEN_REQUIRED = 'token_required';
+
 export function isIdentityTokenCode(value: unknown): value is IdentityTokenCode {
   return (IDENTITY_TOKEN_CODES as readonly unknown[]).includes(value);
 }
