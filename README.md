@@ -61,6 +61,7 @@ const mq = new MaqetinClient({
 |---|---|---|
 | `401` | No active key: mistyped, deleted, revoked, or a proxy that drops `Authorization` | Drops the batch and reports it. Check that the public key is right and active |
 | `401` with `token_expired`, `invalid_signature`, `sub_mismatch`, `no_matching_key` or `exp_required` | The user's identity token was refused | Keeps the batch and asks for a new token; with no `onIdentityTokenExpiring`, drops and reports it ([Identity token](#identity-token)) |
+| `401` with `token_required` | Your workspace requires an identity token and the batch named a user without one | Drops and reports it (kind `identity`), unless a token for that user was set meanwhile: then sends it again ([Identity token](#identity-token)) |
 | `400` | A call the gateway does not accept; `at` says where | Drops the batch and reports it |
 | `413` | One event or the whole body is too large | Drops the batch and reports it |
 | `429` | Rate limited | Retries with backoff, waiting for `Retry-After`; after `maxRetries` drops and reports it |
@@ -97,6 +98,7 @@ mq.setIdentityToken(newToken); // or give a new token yourself at any time
 - `flush()` does not wait for the host: it returns when only calls waiting for a token are left. A refused token is sent again with backoff, as a 5xx is, and `flush()` waits for that.
 - `identify` with a token for another user, or a value that is not a JWT with `sub` and `exp`, is refused and reported. `reset()` forgets the token, and so does `identify` of another user without one.
 - With no token and no `onIdentityTokenExpiring`, calls go as before, without the header.
+- If your workspace requires a token, the gateway refuses a call that names a user and has none (`401 token_required`). The SDK then drops it and reports it to `onError` (kind `identity`, `error: 'token_required'`) at once, without asking the host again. A call goes without a token only when the SDK had none to give: no callback, the host gave none, its user is gone, `close()`, or a `track` for another user. If a token for that user was set meanwhile, the SDK sends the call again with it instead.
 
 ### Page views
 

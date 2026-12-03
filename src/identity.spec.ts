@@ -439,3 +439,126 @@ describe('a hold always ends', () => {
     expect(tokenOf(sent[0])).toBeUndefined();
   });
 });
+
+describe('a workspace that requires a token (401 token_required)', () => {
+  const required = refused('token_required');
+  const droppedFor = (dropped = 1) =>
+    expect.objectContaining({ kind: 'identity', status: 401, error: 'token_required', dropped });
+
+  it('with no callback, the batch is dropped at once and reported with the code', async () => {
+    const { c, sent, onError } = client({}, [required]);
+    c.identify('u_1');
+    await c.flush();
+    expect(sent).toHaveLength(1);
+    expect(tokenOf(sent[0])).toBeUndefined();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(droppedFor());
+  });
+
+  it('after the host gave up, each batch of that user is dropped at once, never asked for again', async () => {
+    let asks = 0;
+    const { c, sent, onError } = client(
+      {
+        maxRetries: 1,
+        onIdentityTokenExpiring: () => {
+          asks += 1;
+        },
+      },
+      [required, required],
+    );
+    c.identify('u_1');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asks).toBe(2);
+    expect(sent).toHaveLength(1);
+    expect(onError).toHaveBeenCalledWith(droppedFor());
+    c.track('next');
+    await c.flush();
+    expect(asks).toBe(2);
+    expect(sent).toHaveLength(2);
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenNthCalledWith(2, droppedFor());
+    c.reset();
+    c.track('anon');
+    await c.flush();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]?.body.batch.map((i) => i.event)).toEqual(['anon']);
+  });
+
+  it('a token set while the batch was in flight sends it again with the same calls', async () => {
+    const sent: Sent[] = [];
+    let c: MaqetinClient | undefined;
+    const fetch = vi.fn(
+      async (
+        _url: string,
+        init: { headers: Record<string, string>; body: string },
+      ): Promise<FetchResponseLike> => {
+        sent.push({ headers: init.headers, body: JSON.parse(init.body) });
+        if (sent.length > 1) return { status: 202, headers: { get: () => null } };
+        c?.setIdentityToken(token('u_1'));
+        return {
+          status: 401,
+          headers: { get: () => null },
+          text: async () => JSON.stringify({ error: 'token_required' }),
+        };
+      },
+    );
+    const onError = vi.fn();
+    c = new MaqetinClient({
+      publicKey: PUBLIC_KEY,
+      endpoint: 'https://ingest.example.test',
+      fetch,
+      onError,
+      random: () => 1,
+      storage: memoryStorage(),
+      autoPageViews: false,
+    });
+    c.identify('u_1');
+    await c.flush();
+    expect(sent).toHaveLength(2);
+    expect(tokenOf(sent[0])).toBeUndefined();
+    expect(tokenOf(sent[1])).toBe(token('u_1'));
+    expect(ids(sent[1])).toEqual(ids(sent[0]));
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('a track for another user (options.userId) is dropped at once, the host is not asked', async () => {
+    const asked: string[] = [];
+    const { c, sent, onError } = client(
+      {
+        onIdentityTokenExpiring: (r) => {
+          asked.push(r.userId);
+        },
+      },
+      [202, required],
+    );
+    c.identify('u_1', {}, { token: token('u_1') });
+    await c.flush();
+    c.track('for_u2', {}, { userId: 'u_2' });
+    await c.flush();
+    expect(sent).toHaveLength(2);
+    expect(tokenOf(sent[1])).toBeUndefined();
+    expect(asked).toEqual([]);
+    expect(onError).toHaveBeenCalledWith(droppedFor());
+  });
+
+  it('on a batch that carried a token (a proxy dropped the header) it is a plain rejection, sent once', async () => {
+    const { c, sent, onError } = client({ onIdentityTokenExpiring: () => token('u_1', 7_200) }, [
+      required,
+    ]);
+    c.identify('u_1', {}, { token: token('u_1') });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toHaveLength(1);
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'rejected', status: 401, error: 'token_required' }),
+    );
+  });
+
+  it('on an anonymous batch it is a plain rejection', async () => {
+    const { c, onError } = client({}, [required]);
+    c.track('anon');
+    await c.flush();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'rejected', status: 401, error: 'token_required' }),
+    );
+  });
+});
