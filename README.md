@@ -60,13 +60,43 @@ const mq = new MaqetinClient({
 | Answer | What it means | What the SDK does |
 |---|---|---|
 | `401` | No active key: mistyped, deleted, revoked, or a proxy that drops `Authorization` | Drops the batch and reports it. Check that the public key is right and active |
+| `401` with `token_expired`, `invalid_signature`, `sub_mismatch`, `no_matching_key` or `exp_required` | The user's identity token was refused | Keeps the batch and asks for a new token; with no `onIdentityTokenExpiring`, drops and reports it ([Identity token](#identity-token)) |
 | `400` | A call the gateway does not accept; `at` says where | Drops the batch and reports it |
 | `413` | One event or the whole body is too large | Drops the batch and reports it |
 | `429` | Rate limited | Retries with backoff, waiting for `Retry-After`; after `maxRetries` drops and reports it |
 | `5xx` | The gateway is down or failing | Retries with backoff; after `maxRetries` drops and reports it |
 | Network error or timeout | No answer | Retries with the same message ids; after `maxRetries` drops and reports it |
 
-No message the SDK reports or writes holds the key: reason text that holds key text is dropped.
+No message the SDK reports or writes holds the key or the identity token: reason text that holds either is dropped.
+
+### Identity token
+
+The public key is in your page, so anyone can send calls that name any user id. When identity verification is on for your workspace, the gateway accepts a call that names a user only with a short-lived token your server signs for that user (a JWT, ES256, whose `sub` is the user id). Your server makes the token; the page passes it on:
+
+```ts
+const mq = new MaqetinClient({
+  publicKey: 'mq_live_…',
+  // Asked before the token expires, when there is none (after a page load), and when the gateway refused it.
+  onIdentityTokenExpiring: async ({ userId, reason }) => {
+    const res = await fetch('/api/maqetin-token');
+    return res.text();
+  },
+});
+
+mq.identify('u_42', { email: 'ada@example.com' }, { token: tokenFromYourServer });
+mq.setIdentityToken(newToken); // or give a new token yourself at any time
+```
+
+- The token is sent in the `Maqetin-Identity-Token` header with every batch that names its user, never in the events. A batch holds one user's calls, or anonymous calls only.
+- A call keeps the token it was made with, so a call made just before `reset()` or `identify` of another user still goes with it. A `track` with `options.userId` for another user goes without a token.
+- The SDK keeps the token in memory only. After a page load it has the user but no token: with `onIdentityTokenExpiring` set, it asks for one before it sends that user's calls.
+- It asks 60 seconds before `exp` (or at half the time left, for a shorter token). Return the token, a promise of it, or nothing and call `setIdentityToken` later. It asks once at a time per user; an answer that has not come within `requestTimeoutMs` no longer blocks the next ask.
+- A batch the gateway refused for its token is kept, in order, and sent again with the same message ids once a different token for that user arrives. The calls behind it wait too. Giving the same token again changes nothing. While no usable token comes, the SDK asks again with backoff.
+- Calls waiting for their user's first token are sent without one, as with no callback, when the host gave none after the first ask and `maxRetries` more (later calls for that user then go at once until a token comes), when their user is gone (`reset()`, or `identify` of another user), or on `close()`. The gateway then decides.
+- Calls whose token the gateway refused are dropped and reported to `onError` (kind `identity`) when it refuses `maxRetries` more tokens in a row, when the host gave no new token after the first ask and `maxRetries` more, when their user is gone, or on `close()`. With no `onIdentityTokenExpiring`, a refused token drops its batch at once.
+- `flush()` does not wait for the host: it returns when only calls waiting for a token are left. A refused token is sent again with backoff, as a 5xx is, and `flush()` waits for that.
+- `identify` with a token for another user, or a value that is not a JWT with `sub` and `exp`, is refused and reported. `reset()` forgets the token, and so does `identify` of another user without one.
+- With no token and no `onIdentityTokenExpiring`, calls go as before, without the header.
 
 ### Page views
 
@@ -131,7 +161,7 @@ The SDK adds `/v1/batch` to `endpoint`, so you cannot change that part of the re
 
 - Forward `POST <path>/v1/batch` as `POST /v1/batch` on `in.maqetin.com`. The gateway matches `/v1/batch` exactly: lower case, no trailing slash.
 - Send `Host: in.maqetin.com`, and the TLS name `in.maqetin.com` when it connects over HTTPS.
-- Keep the `Authorization` and `Content-Type` headers and the body unchanged. The key is in the header. Do not log the body: it holds your visitors' data.
+- Keep the `Authorization`, `Content-Type` and `Maqetin-Identity-Token` headers and the body unchanged. The key and the identity token are in the headers. Do not log the body: it holds your visitors' data.
 - Return the status, the `Retry-After` header and the body of the gateway's answer unchanged. The SDK retries on 5xx, 429 and network errors, and waits for `Retry-After`. If the proxy answers 200 for a batch that Maqetin did not accept, the SDK takes the events as sent and reports nothing. If it turns a 429 into another 4xx, the SDK drops the events and reports them to `onError`.
 - Accept a request body of 512 KiB or more. The SDK keeps a batch under about 480 KB, and the gateway refuses more than 512 KiB.
 
@@ -155,7 +185,7 @@ module.exports = {
 };
 ```
 
-Next.js documents a rewrite to an external URL as a URL proxy. Its documentation does not list which request headers it forwards, so check that `Authorization` arrives (see "Check it works"). If you set `trailingSlash: true`, check that the forwarded path is `/v1/batch` without a trailing slash.
+Next.js documents a rewrite to an external URL as a URL proxy. Its documentation does not list which request headers it forwards, so check that `Authorization` and `Maqetin-Identity-Token` arrive (see "Check it works"). If you set `trailingSlash: true`, check that the forwarded path is `/v1/batch` without a trailing slash.
 
 #### Cloudflare Worker
 

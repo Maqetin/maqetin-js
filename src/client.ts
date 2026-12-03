@@ -13,13 +13,36 @@ import { identifyProblem, isNonEmptyString } from './identify.js';
 import { MAX_CALL_BYTES, withinUserIdLength } from './limits.js';
 import { onNavigate } from './navigation.js';
 import { pageContext } from './page.js';
-import { EventQueue, type QueuedCall, type SendResult } from './queue.js';
+import { EventQueue, type HoldDecision, type QueuedCall, type SendResult } from './queue.js';
+
+type Held = Extract<SendResult, { kind: 'hold' }>;
+
 import { readReason } from './reason.js';
-import { type FetchLike, g, utf8Length, uuid, withTimeout } from './runtime.js';
+import {
+  clearTimer,
+  type FetchLike,
+  g,
+  setTimer,
+  utf8Length,
+  uuid,
+  withTimeout,
+} from './runtime.js';
+import { type IdentityToken, isIdentityTokenCode, readIdentityToken } from './token.js';
 import { trackProblem } from './track.js';
-import type { Channel, EventContext, MaqetinError, QueueItem } from './types.js';
+import type {
+  Channel,
+  EventContext,
+  IdentityTokenReason,
+  IdentityTokenRequest,
+  MaqetinError,
+  QueueItem,
+} from './types.js';
 
 const KEEPALIVE_MAX_BYTES = 60_000;
+const TOKEN_HEADER = 'Maqetin-Identity-Token';
+/** Ask for a new token this long before `exp`, or at half the time left if that is sooner. */
+const TOKEN_LEAD_MS = 60_000;
+const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * With no `onError`, a drop is still never silent: one console warning per kind of failure (its kind and HTTP status),
@@ -34,6 +57,25 @@ function warnOnce(): (err: MaqetinError) => void {
     g.console?.warn?.(
       `maqetin-js: ${err.message} (${err.dropped} dropped). Later failures of this kind are not repeated; pass onError to see each one`,
     );
+  };
+}
+
+/** A promise that resolves on the next `fire()`; each fire starts a new one. */
+function signal(): { readonly promise: Promise<void>; fire(): void } {
+  let resolve: () => void = () => undefined;
+  let promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return {
+    get promise() {
+      return promise;
+    },
+    fire() {
+      resolve();
+      promise = new Promise<void>((r) => {
+        resolve = r;
+      });
+    },
   };
 }
 
@@ -127,6 +169,12 @@ export interface ClientOptions {
    * one `console.warn` per kind of failure.
    */
   onError?: (err: MaqetinError) => void;
+  /**
+   * Asked for a new identity token for the user: before the current one expires, when there is none for a batch that
+   * names the user, and when the gateway refused one. Return the token (or a promise of it), or call
+   * `setIdentityToken` later. Until a new token comes, that user's calls are held, not dropped.
+   */
+  onIdentityTokenExpiring?: (request: IdentityTokenRequest) => unknown;
   /** Where `deviceId` and `anonymousId` live. Default: `localStorage` in a browser, memory in Node. */
   storage?: StorageLike;
   fetch?: FetchLike;
@@ -152,6 +200,14 @@ export class MaqetinClient {
   #lastPath: string | undefined;
   #stopPageViews: () => void = () => undefined;
   #anonymousId: string;
+  readonly #onTokenNeeded: ((request: IdentityTokenRequest) => unknown) | undefined;
+  #token: IdentityToken | undefined;
+  #tokenTimer: unknown;
+  #asking: { userId: string } | undefined;
+  /** The user the host gave no first token for: their calls go without one until a token or another user comes. */
+  #noTokenFor: string | undefined;
+  #closed = false;
+  #wake = signal();
 
   constructor(options: ClientOptions) {
     if (typeof options.publicKey !== 'string' || options.publicKey.length === 0)
@@ -176,8 +232,15 @@ export class MaqetinClient {
     this.#anonymousId = persistentId(this.#storage, ANONYMOUS_ID_KEY);
     this.#userId = storedUserId(this.#storage);
     this.#timeoutMs = count('requestTimeoutMs', options.requestTimeoutMs, 10_000, 1);
+    this.#onTokenNeeded = options.onIdentityTokenExpiring;
     this.#queue = new EventQueue({
       send: (items) => this.#send(items),
+      decide: (userId, held) => this.#decide(userId, held),
+      ask: (userId, held) => this.#ask(userId, held.ask),
+      gaveUp: (userId) => {
+        if (userId === this.#userId && this.#token?.sub !== userId) this.#noTokenFor = userId;
+      },
+      woken: () => this.#wake.promise,
       flushAt: count('flushAt', options.flushAt, 20, 1),
       flushIntervalMs: count('flushIntervalMs', options.flushIntervalMs, 100, 0),
       maxQueueSize: count('maxQueueSize', options.maxQueueSize, 1_000, 1),
@@ -201,14 +264,20 @@ export class MaqetinClient {
     }
   }
 
-  /** Identifies the user (and remembers them for `track`). Returns false if the call was refused (reported). */
+  /**
+   * Identifies the user (and remembers them for `track`). `token` is the identity token your server signed for this
+   * user. Returns false if the call was refused (reported).
+   */
   identify(
     userId: string,
     traits: Record<string, unknown> = {},
-    options: { timestamp?: Date } = {},
+    options: { timestamp?: Date; token?: string } = {},
   ): boolean {
     const problem = identifyProblem(userId, traits) ?? timestampProblem(options.timestamp);
     if (problem) return this.#invalid(problem);
+    const token =
+      options.token === undefined ? undefined : readIdentityToken(options.token, userId);
+    if (typeof token === 'string') return this.#invalid(`identify: ${token}`);
     const call = this.#serialize({
       type: 'identify',
       userId,
@@ -216,13 +285,33 @@ export class MaqetinClient {
       traits,
     });
     if (typeof call === 'string') return this.#invalid(call);
+    const changed = this.#userId !== userId;
     this.#userId = userId;
     try {
       this.#storage.setItem(USER_ID_KEY, userId);
     } catch {
       // unwritable storage: the user stays identified for this page only
     }
-    return this.#queue.push(call);
+    if (token !== undefined) this.#setToken(token);
+    else if (this.#token !== undefined && this.#token.sub !== userId) this.#setToken(undefined);
+    if (changed) {
+      this.#noTokenFor = undefined;
+      this.#wake.fire();
+    }
+    return this.#queue.push(this.#withToken(call));
+  }
+
+  /**
+   * Gives the SDK a new identity token for the identified user (kept in memory only). Calls held for this user are sent
+   * again with it. Returns false if it was refused (reported): no user identified, not a JWT, or for another user.
+   */
+  setIdentityToken(token: string): boolean {
+    if (this.#userId === undefined)
+      return this.#invalid('setIdentityToken needs an identified user: call identify first');
+    const read = readIdentityToken(token, this.#userId);
+    if (typeof read === 'string') return this.#invalid(`setIdentityToken: ${read}`);
+    this.#setToken(read);
+    return true;
   }
 
   /**
@@ -247,7 +336,7 @@ export class MaqetinClient {
       properties,
     });
     if (typeof call === 'string') return this.#invalid(call);
-    return this.#queue.push(call);
+    return this.#queue.push(this.#withToken(call));
   }
 
   /**
@@ -274,6 +363,9 @@ export class MaqetinClient {
   /** Forgets the user (logout): later tracks are anonymous until a new identify; a new anonymous id starts. */
   reset(): void {
     this.#userId = undefined;
+    this.#noTokenFor = undefined;
+    this.#setToken(undefined);
+    this.#wake.fire();
     // A new id in memory whatever the storage does: a storage that cannot forget the old id must not give it back.
     this.#anonymousId = uuid();
     try {
@@ -292,7 +384,104 @@ export class MaqetinClient {
   /** Flushes and stops: later calls are refused. Call before a Node process exits. */
   close(): Promise<void> {
     this.#stopPageViews();
+    this.#closed = true;
+    clearTimer(this.#tokenTimer);
+    this.#tokenTimer = undefined;
+    this.#wake.fire();
     return this.#queue.close();
+  }
+
+  /** Keeps the token and asks for the next one before it expires. A new value wakes the held batches. */
+  #setToken(token: IdentityToken | undefined): void {
+    if (token?.value === this.#token?.value) return;
+    this.#token = token;
+    this.#noTokenFor = undefined;
+    clearTimer(this.#tokenTimer);
+    this.#tokenTimer = undefined;
+    if (token !== undefined && !this.#closed) {
+      const left = token.exp * 1_000 - Date.now();
+      if (left > 0) {
+        const askAt = Date.now() + left - Math.min(TOKEN_LEAD_MS, left / 2);
+        const arm = (): void => {
+          // a timer holds at most about 24.8 days: a later ask is armed again when it fires
+          this.#tokenTimer = setTimer(
+            () => {
+              this.#tokenTimer = undefined;
+              if (this.#token !== token) return;
+              if (Date.now() < askAt) arm();
+              else if (this.#userId === token.sub) this.#ask(token.sub, 'expiring');
+            },
+            Math.min(askAt - Date.now(), MAX_TIMER_MS),
+          );
+        };
+        arm();
+      }
+    }
+    this.#wake.fire();
+  }
+
+  /** The current token rides with a call for its user, so a call made before `reset()` or a user switch keeps it. */
+  #withToken(call: QueuedCall): QueuedCall {
+    const token = this.#token;
+    return call.userId !== undefined && token?.sub === call.userId
+      ? { ...call, token: token.value }
+      : call;
+  }
+
+  /**
+   * One request to the host per user at a time; an answer that has not come within `requestTimeoutMs` no longer blocks
+   * the next one. A token it returns is used as if passed to `setIdentityToken`.
+   */
+  #ask(userId: string, reason: IdentityTokenReason): boolean {
+    const ask = this.#onTokenNeeded;
+    if (ask === undefined || this.#closed || this.#asking?.userId === userId) return false;
+    const mine = { userId };
+    this.#asking = mine;
+    const done = (): void => {
+      if (this.#asking === mine) this.#asking = undefined;
+    };
+    const timer = setTimer(done, this.#timeoutMs);
+    let answer: unknown;
+    try {
+      answer = ask({ userId, reason });
+    } catch {
+      clearTimer(timer);
+      done();
+      return true;
+    }
+    Promise.resolve(answer)
+      .then(
+        (token) => {
+          if (typeof token === 'string' && this.#userId === userId && !this.#closed)
+            this.setIdentityToken(token);
+        },
+        () => undefined,
+      )
+      .finally(() => {
+        clearTimer(timer);
+        done();
+      });
+    return true;
+  }
+
+  /**
+   * A held batch goes again once a token for its user is here that is not the one refused. A batch waiting for its first
+   * token is sent without one once no token can come (its user is gone or the client is closing), as with no callback.
+   * A batch whose token the gateway refused is dropped then, and at once when there is no callback to ask.
+   */
+  #decide(userId: string | undefined, held: Held): HoldDecision {
+    const token = this.#token;
+    if (userId !== undefined && token?.sub === userId && token.value !== held.token)
+      return { resend: true };
+    const gone = this.#closed || userId === undefined || userId !== this.#userId;
+    if (held.ask === 'missing') return gone ? { resend: true } : 'wait';
+    if (this.#closed) return { drop: 'the client was closed' };
+    if (gone) return { drop: 'its user is no longer the identified user' };
+    if (this.#onTokenNeeded === undefined)
+      return {
+        drop: `the gateway refused the identity token (${held.ask}) and there is no onIdentityTokenExpiring to ask`,
+      };
+    return 'wait';
   }
 
   #base(at?: Date) {
@@ -322,16 +511,36 @@ export class MaqetinClient {
     const bytes = utf8Length(json);
     if (bytes > MAX_CALL_BYTES)
       return `${item.type} is ${bytes} bytes as JSON, over ${MAX_CALL_BYTES}`;
-    return { json, bytes };
+    return item.userId === undefined ? { json, bytes } : { json, bytes, userId: item.userId };
   }
 
   async #send(calls: readonly QueuedCall[]): Promise<SendResult> {
     const body = `{"batch":[${calls.map((c) => c.json).join(',')}],"sentAt":${JSON.stringify(new Date().toISOString())}}`;
     const size = calls.reduce((n, c) => n + c.bytes, 0);
+    // A batch holds one user's calls or anonymous ones only, so one token covers it: the newest one for that user, or
+    // else the one its calls were made with.
+    const user = calls[0]?.userId;
+    let token = user !== undefined && this.#token?.sub === user ? this.#token.value : undefined;
+    for (let i = calls.length - 1; user !== undefined && token === undefined && i >= 0; i--)
+      token = calls[i]?.token;
+    if (
+      user !== undefined &&
+      token === undefined &&
+      this.#onTokenNeeded &&
+      !this.#closed &&
+      user === this.#userId &&
+      user !== this.#noTokenFor
+    )
+      return { kind: 'hold', ask: 'missing' };
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.#publicKey}`,
+      'Content-Type': 'application/json',
+    };
+    if (token !== undefined) headers[TOKEN_HEADER] = token;
     const res = await withTimeout(this.#timeoutMs, (signal) =>
       this.#fetch(`${this.#endpoint}/v1/batch`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${this.#publicKey}`, 'Content-Type': 'application/json' },
+        headers,
         body,
         // Browsers refuse keepalive bodies above 64 KiB (it would fail on every retry): only below 60 KB (F8).
         keepalive: this.#channel === 'web' && size < KEEPALIVE_MAX_BYTES,
@@ -340,9 +549,12 @@ export class MaqetinClient {
     );
     if (res.status >= 200 && res.status < 300) return { kind: 'ok' };
     // The body may hang after the status arrived: its read has its own timeout and then gives no reason.
-    const reason = await withTimeout(this.#timeoutMs, () => readReason(res, this.#publicKey)).catch(
-      () => ({}),
+    const secrets = token === undefined ? [this.#publicKey] : [this.#publicKey, token];
+    const reason = await withTimeout(this.#timeoutMs, () => readReason(res, secrets)).catch(
+      (): { error?: string; at?: string[] } => ({}),
     );
+    if (res.status === 401 && isIdentityTokenCode(reason.error))
+      return { kind: 'hold', ask: reason.error, ...(token === undefined ? {} : { token }) };
     if (res.status === 429 || res.status >= 500) {
       const retryAfter = Number(res.headers.get('retry-after'));
       return {

@@ -43,6 +43,8 @@ interface Globals {
   console?: { warn?: (...args: unknown[]) => void };
   history?: Record<string, unknown>;
   AbortController?: new () => { signal: unknown; abort(): void };
+  atob?: (data: string) => string;
+  TextDecoder?: new () => { decode(bytes: Uint8Array): string };
   URL?: new (url: string, base?: string) => { href: string; origin: string; protocol: string };
   localStorage?: {
     getItem(k: string): string | null;
