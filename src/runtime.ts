@@ -62,6 +62,15 @@ export function setTimer(fn: () => void, ms: number): unknown {
   return handle;
 }
 
+/**
+ * Keeps a Node process alive until the returned function is called. For work the caller awaits (`flush`, `shutdown`,
+ * a send): its retry waits use unref'd timers, and without this an awaited retry could end the process mid-wait.
+ */
+export function holdOpen(): () => void {
+  const handle = g.setTimeout(() => undefined, 2_147_483_647);
+  return () => g.clearTimeout(handle);
+}
+
 export function clearTimer(handle: unknown): void {
   if (handle !== undefined) g.clearTimeout(handle);
 }

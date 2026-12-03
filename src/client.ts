@@ -17,6 +17,7 @@ import { EventQueue, type HoldDecision, type QueuedCall, type SendResult } from 
 
 type Held = Extract<SendResult, { kind: 'hold' }>;
 
+import { count, timestampProblem, warnOnce } from './options.js';
 import { readReason } from './reason.js';
 import {
   clearTimer,
@@ -49,22 +50,6 @@ const TOKEN_HEADER = 'Maqetin-Identity-Token';
 const TOKEN_LEAD_MS = 60_000;
 const MAX_TIMER_MS = 2_147_483_647;
 
-/**
- * With no `onError`, a drop is still never silent: one console warning per kind of failure (its kind and HTTP status),
- * so a wrong key shows once, not once per batch.
- */
-function warnOnce(): (err: MaqetinError) => void {
-  const seen = new Set<string>();
-  return (err) => {
-    const kind = `${err.kind}:${err.status ?? ''}`;
-    if (seen.has(kind)) return;
-    seen.add(kind);
-    g.console?.warn?.(
-      `maqetin-js: ${err.message} (${err.dropped} dropped). Later failures of this kind are not repeated; pass onError to see each one`,
-    );
-  };
-}
-
 /** A promise that resolves on the next `fire()`; each fire starts a new one. */
 function signal(): { readonly promise: Promise<void>; fire(): void } {
   let resolve: () => void = () => undefined;
@@ -92,23 +77,6 @@ function storedUserId(storage: StorageLike): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** A `timestamp` option must be a valid Date: anything else would throw out of the call. */
-function timestampProblem(at: unknown): string | undefined {
-  if (at === undefined) return undefined;
-  return at instanceof Date && !Number.isNaN(at.getTime())
-    ? undefined
-    : 'timestamp must be a valid Date';
-}
-
-/** A finite integer option, at least `min` (a NaN `maxRetries` would retry forever, F9). */
-function count(name: string, value: number | undefined, fallback: number, min: number): number {
-  if (value === undefined) return fallback;
-  if (!Number.isInteger(value) || value < min) {
-    throw new Error(`maqetin-js: ${name} must be an integer >= ${min}`);
-  }
-  return value;
 }
 
 /**
