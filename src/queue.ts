@@ -44,9 +44,7 @@ function answer(status: number, reason: GatewayReason | undefined): string {
 }
 
 /** A 401 is nearly always a mistyped, deleted or revoked key: say where to look. */
-function hint(status: number): string {
-  return status === 401 ? '. Check that the public key is right and active' : '';
-}
+const PUBLIC_KEY_HINT = 'Check that the public key is right and active';
 
 export interface QueueOptions {
   send(calls: readonly QueuedCall[]): Promise<SendResult>;
@@ -66,6 +64,14 @@ export interface QueueOptions {
   retryMaxMs: number;
   random(): number;
   onError(err: MaqetinError): void;
+  /** Added to a 401 report: where to look. Default: the public key. */
+  unauthorizedHint?: string;
+  /** When the queue is full, drop the oldest call to make room (a server) instead of refusing the new one (a page). */
+  dropOldest?: boolean;
+  /** A batch is dropped once its retries have taken this long, whatever `maxRetries` says. */
+  retryBudgetMs?: number;
+  /** Told how many calls a batch held once the gateway accepted it. */
+  onSent?(count: number): void;
 }
 
 /**
@@ -79,11 +85,26 @@ export class EventQueue {
   #inFlight: Promise<void> | undefined;
   #timer: unknown;
   #closed = false;
+  /** The batch being delivered, and whether `abandon()` gave it up (it is then reported once and never again). */
+  #current: readonly QueuedCall[] | undefined;
+  #abandoned = false;
   #holding: { userId: string | undefined; held: Held } | undefined;
   #heldSignal: { promise: Promise<void>; resolve: () => void } | undefined;
 
   constructor(options: QueueOptions) {
-    this.#o = { ...options, flushAt: Math.max(1, Math.min(options.flushAt, MAX_BATCH_ITEMS)) };
+    const report = options.onError;
+    this.#o = {
+      ...options,
+      flushAt: Math.max(1, Math.min(options.flushAt, MAX_BATCH_ITEMS)),
+      // a throwing handler must not break delivery or surface as an unhandled rejection
+      onError: (err) => {
+        try {
+          report(err);
+        } catch {
+          // ignored
+        }
+      },
+    };
   }
 
   get size(): number {
@@ -95,7 +116,14 @@ export class EventQueue {
       this.#o.onError({ kind: 'closed', message: 'the client is closed', dropped: 1 });
       return false;
     }
-    if (this.#items.length >= this.#o.maxQueueSize) {
+    if (this.#items.length >= this.#o.maxQueueSize && this.#o.dropOldest) {
+      this.#items.shift();
+      this.#o.onError({
+        kind: 'queue_full',
+        message: `queue full (${this.#o.maxQueueSize} calls); the oldest call was dropped`,
+        dropped: 1,
+      });
+    } else if (this.#items.length >= this.#o.maxQueueSize) {
       this.#o.onError({
         kind: 'queue_full',
         message: `queue full (${this.#o.maxQueueSize} calls)`,
@@ -122,6 +150,27 @@ export class EventQueue {
       if (!this.#inFlight) this.#pump();
       await Promise.race([this.#inFlight, this.#nextHold()]);
     }
+  }
+
+  /**
+   * Refuses new calls and gives up everything not yet accepted: the queued calls and the batch in flight, reported once
+   * (kind `closed`). The batch in flight may still reach the gateway, but is not retried. Returns how many were given up.
+   */
+  abandon(): number {
+    this.#closed = true;
+    clearTimer(this.#timer);
+    this.#timer = undefined;
+    const inFlight = this.#current !== undefined && !this.#abandoned ? this.#current.length : 0;
+    this.#abandoned = this.#current !== undefined;
+    const dropped = this.#items.splice(0).length + inFlight;
+    if (dropped > 0)
+      this.#o.onError({
+        kind: 'closed',
+        message:
+          'the shutdown deadline passed before these calls were accepted; they may not have been sent',
+        dropped,
+      });
+    return dropped;
   }
 
   /** Sends or drops everything, then refuses new calls. The owner makes every hold end first. */
@@ -163,7 +212,18 @@ export class EventQueue {
   }
 
   async #deliver(batch: readonly QueuedCall[]): Promise<void> {
+    this.#current = batch;
+    this.#abandoned = false;
+    try {
+      await this.#attempt(batch);
+    } finally {
+      this.#current = undefined;
+    }
+  }
+
+  async #attempt(batch: readonly QueuedCall[]): Promise<void> {
     let refusals = 0;
+    const started = Date.now();
     for (let attempt = 0; ; attempt++) {
       let result: SendResult;
       try {
@@ -173,7 +233,12 @@ export class EventQueue {
         // each keeps its messageId, which the gateway makes the eventId the consumers dedupe on: never mint a new one here
         result = { kind: 'retry' };
       }
-      if (result.kind === 'ok') return;
+      // given up by abandon(): already reported, so nothing more is said about it
+      if (this.#abandoned) return;
+      if (result.kind === 'ok') {
+        this.#o.onSent?.(batch.length);
+        return;
+      }
       if (result.kind === 'hold') {
         // A refused token is retried with backoff and at most maxRetries times: a host that mints a token the gateway
         // always refuses (a wrong signing key) must not loop.
@@ -207,14 +272,23 @@ export class EventQueue {
       if (result.kind === 'reject') {
         this.#o.onError({
           kind: 'rejected',
-          message: `the gateway rejected a batch (${answer(result.status, result.reason)}); not retried${hint(result.status)}`,
+          message: `the gateway rejected a batch (${answer(result.status, result.reason)}); not retried${result.status === 401 ? `. ${this.#o.unauthorizedHint ?? PUBLIC_KEY_HINT}` : ''}`,
           status: result.status,
           ...result.reason,
           dropped: batch.length,
         });
         return;
       }
-      if (attempt >= this.#o.maxRetries) {
+      // Retry-After is honoured up to the cap: a huge value must not hold the one in-flight batch for hours (F9)
+      const wait = Math.max(
+        this.#backoff(attempt),
+        Math.min(result.retryAfterMs ?? 0, this.#o.retryMaxMs),
+      );
+      const budget = this.#o.retryBudgetMs;
+      if (
+        attempt >= this.#o.maxRetries ||
+        (budget !== undefined && Date.now() - started + wait > budget)
+      ) {
         this.#o.onError({
           kind: 'retries_exhausted',
           message:
@@ -227,10 +301,8 @@ export class EventQueue {
         });
         return;
       }
-      // Retry-After is honoured up to the cap: a huge value must not hold the one in-flight batch for hours (F9)
-      await sleep(
-        Math.max(this.#backoff(attempt), Math.min(result.retryAfterMs ?? 0, this.#o.retryMaxMs)),
-      );
+      await sleep(wait);
+      if (this.#abandoned) return;
     }
   }
 

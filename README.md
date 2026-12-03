@@ -4,8 +4,8 @@ One package, two entries:
 
 | Entry | Runs in | Key | Does |
 |---|---|---|---|
-| `@maqetin/sdk-js` | Browser, Node | Public key (`mq_live_…`) | `identify`, `track` (data in) |
-| `@maqetin/sdk-js/server` | Node only | Secret key (`mq_sec_…`) | `messages.send` (transactional messages out) |
+| `@maqetin/sdk-js` | Browser, or a Node process that acts for one person | Public key (`mq_live_…`) | `identify`, `track` (data in) |
+| `@maqetin/sdk-js/server` | Node only | Secret key (`mq_sec_…`) | `identify`, `track` for any person (data in); `messages.send` (transactional messages out) |
 
 Both entries are the same version. A web bundle that imports the main entry never contains the server entry.
 
@@ -17,7 +17,9 @@ npm install @maqetin/sdk-js
 
 Node 22.12 or later (`engines`). Both entries are ES modules. A CommonJS project loads them with `require()`; Node supports that from 22.12.
 
-## Browser (or Node): data in
+## Browser: data in
+
+This client keeps one person at a time: the one `identify` named last, with their identity token. That suits a web page, or a Node process that acts for one person (a CLI, an Electron main process). A server that handles many people uses [Server: data in](#server-data-in) instead: a `track` with `{ userId }` for anyone else goes without a token, and a workspace in `required` mode refuses it with `401 token_required`.
 
 ```ts
 import { MaqetinClient } from '@maqetin/sdk-js';
@@ -229,6 +231,33 @@ location /relay/ {
 
 Open your site and cause one event. In the browser's network tab, find the `POST` to `/relay/v1/batch`. The request must go to your own domain, and the status must be `202`. A `401` means the gateway saw no active key: check that the proxy forwards `Authorization`, and that the key is active. A `404` means the path did not become `/v1/batch`. A `202` means Maqetin accepted the batch.
 
+## Server: data in
+
+```ts
+import { MaqetinServer } from '@maqetin/sdk-js/server';
+
+const mq = new MaqetinServer({ secretKey: process.env.MAQETIN_SECRET_KEY });
+
+mq.identify({ userId: 'u_42', traits: { email: 'ada@example.com', country: 'GB' } });
+mq.track({ userId: 'u_42', event: 'kyc.started' });
+mq.track({ anonymousId: 'a_7f3c', event: 'pricing.viewed', properties: { plan: 'pro' } });
+
+// before the process exits
+await mq.shutdown();
+```
+
+- The secret key needs the `events:write` scope (chosen when the key is made). A key without it gets `401`. Events go to `https://in.maqetin.com/v1/batch`; set `eventsEndpoint` to use another host.
+- Every call names its person: `userId`, or `anonymousId` for a visitor who has not signed in. No identity token is needed: the gateway trusts a secret key. One client serves every person, and one batch holds many people's events.
+- `identify` and `track` queue the event and return at once (`false` when the call is refused, for example a `timestamp` more than 365 days ago, too old for the gateway). They never throw and never return a promise, so a call you do not await cannot crash your process. Every event the SDK drops is reported to `onError`, by default one `console.warn` per kind of failure.
+- Batches go out at 20 events (`flushAt`, at most 100) or 5 seconds after the first queued event (`flushIntervalMs`). A batch that fails with a 5xx, a 429 or a network error is retried with the same `messageId`s, so the gateway keeps each event once: up to `maxRetries` times (default 5 for events) and for at most `retryBudgetMs` (default 5 minutes). Any other 4xx drops the batch and reports it.
+- The queue holds up to 10 000 events (`maxQueueSize`). When it is full the oldest event is dropped and reported.
+- Nothing is collected for you. Pass `context: { userAgent, locale, timezone }` from the request if you want them on the profile; a `userAgent` longer than 512 characters is cut.
+- An in-memory queue loses what it holds if the process dies. For an event you must not lose, `await mq.trackImmediate({ … })`: it sends that event alone, retries it within the same limits, and throws `MaqetinRequestError` if it fails. Give your own `messageId` (at most 64 characters) to make a replay of the same event count once.
+
+**Before the process stops.** `await mq.shutdown()` stops taking events, sends what is queued, and resolves within 10 seconds (`shutdown({ timeoutMs })`; keep it under your platform's grace period). It never rejects. It returns `{ flushed, dropped }`; what the gateway has not accepted by the deadline, queued or in flight, is dropped and reported. While `flush`, `shutdown`, `trackImmediate` or `messages.send` is pending, the SDK keeps the Node process alive through its retry waits.
+
+**Serverless.** A function can be frozen as soon as it returns, with events still queued. `await mq.flush()` before the handler returns; it also returns `{ flushed, dropped }`. A failing gateway can keep a batch retrying for up to `retryBudgetMs`, so give `flush({ timeoutMs })` a deadline below your function's timeout; what is still unsent then stays queued.
+
 ## Server: messages out
 
 ```ts
@@ -251,6 +280,6 @@ const { messageId } = await mq.messages.send({
 - `from` must be on a verified sending domain of the workspace.
 - A retry after a 5xx, a 429 or a network error carries the same `Idempotency-Key`, so a retry never sends a second message. If you give no key, the SDK makes one.
 - A request that does not answer is given up after `requestTimeoutMs` (default 15 s) and retried under the same key.
-- A 4xx is thrown at once as `MaqetinRequestError` with `status`, `code` and `message`. A 5xx, a 429 or a network error that outlasts the retries is thrown the same way. Nothing is dropped in silence, so this half has no `onError` and writes no warning.
+- A 4xx is thrown at once as `MaqetinRequestError` with `status`, `code` and `message`. A 5xx, a 429 or a network error that outlasts the retries is thrown the same way. Nothing is dropped in silence: `onError` is for queued events only, never for `messages.send`.
 
 A message sent this way is transactional. It reaches a contact who unsubscribed from marketing, it never reaches a suppressed address, and it has no unsubscribe link.

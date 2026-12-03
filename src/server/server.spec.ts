@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BatchWireSchema } from '../../test/wire.js';
 import { SDK_VERSION as BROWSER_SDK_VERSION } from '../index.js';
 import { MaqetinRequestError, MaqetinServer, SDK_VERSION, type ServerFetchLike } from './index.js';
 
@@ -186,5 +187,21 @@ describe('MaqetinServer', () => {
     const client = readFileSync(new URL('../client.ts', import.meta.url), 'utf8');
     expect(entry).not.toMatch(/server/);
     expect(client).not.toMatch(/from '\.\/server/);
+  });
+});
+
+describe('MaqetinServer events', () => {
+  it('sends identify and track for several people in one batch that matches the wire schema', async () => {
+    const f = fakeFetch([202]);
+    const mq = server(f.fetch, { eventsEndpoint: 'https://in.maqetin.example' });
+    mq.identify({ userId: 'u_42', traits: { email: 'ada@example.com', country: 'GB' } });
+    mq.track({ userId: 'u_42', event: 'kyc.started' });
+    mq.track({ userId: 'u_43', event: 'kyc.completed', properties: { step: 3 } });
+    mq.track({ anonymousId: 'a_1', event: 'page.viewed', context: { userAgent: 'x'.repeat(600) } });
+    expect(await mq.flush()).toEqual({ flushed: 4, dropped: 0 });
+    expect(f.sent).toHaveLength(1);
+    expect(f.sent[0]?.url).toBe('https://in.maqetin.example/v1/batch');
+    expect(f.sent[0]?.headers.authorization).toBe(`Bearer ${SECRET}`);
+    expect(BatchWireSchema.safeParse(f.sent[0]?.body).success).toBe(true);
   });
 });
