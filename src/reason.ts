@@ -11,19 +11,21 @@ const MAX_TEXT = 200;
 const MAX_AT = 20;
 const KEY_TEXT = /mq_[a-z]+_/i;
 
-/** Any key prefix, or any run of 16 characters of the key (it may be echoed cut, or without its prefix). */
-function holdsKey(value: string, key: string): boolean {
+/** Any key prefix, or any run of 16 characters of a secret (it may be echoed cut, or without its prefix). */
+function holdsSecret(value: string, secrets: readonly string[]): boolean {
   if (KEY_TEXT.test(value)) return true;
-  const run = Math.min(16, key.length);
-  for (let i = 0; i + run <= key.length; i++)
-    if (value.includes(key.slice(i, i + run))) return true;
+  for (const secret of secrets) {
+    const run = Math.min(16, secret.length);
+    for (let i = 0; i + run <= secret.length; i++)
+      if (value.includes(secret.slice(i, i + run))) return true;
+  }
   return false;
 }
 
-/** A string the SDK may repeat: never one that holds key text (a proxy may echo the Authorization header). */
-function clean(value: unknown, key: string): string | undefined {
+/** A string the SDK may repeat: never one that holds the key or the identity token (a proxy may echo the headers). */
+function clean(value: unknown, secrets: readonly string[]): string | undefined {
   if (typeof value !== 'string' || value.length === 0) return undefined;
-  if (holdsKey(value, key)) return undefined;
+  if (holdsSecret(value, secrets)) return undefined;
   return value.length > MAX_TEXT ? value.slice(0, MAX_TEXT) : value;
 }
 
@@ -31,7 +33,10 @@ function clean(value: unknown, key: string): string | undefined {
  * Reads the gateway's answer to a refused batch. A fetch without `text()`, a body that is large or not JSON, or one
  * without the expected fields gives no reason: the error then holds the status alone. Never throws.
  */
-export async function readReason(res: FetchResponseLike, key: string): Promise<GatewayReason> {
+export async function readReason(
+  res: FetchResponseLike,
+  secrets: readonly string[],
+): Promise<GatewayReason> {
   if (typeof res.text !== 'function') return {};
   let body: unknown;
   try {
@@ -44,12 +49,12 @@ export async function readReason(res: FetchResponseLike, key: string): Promise<G
   if (typeof body !== 'object' || body === null) return {};
   const fields = body as Record<string, unknown>;
   const reason: GatewayReason = {};
-  const error = clean(fields.error, key);
+  const error = clean(fields.error, secrets);
   if (error !== undefined) reason.error = error;
   if (Array.isArray(fields.at)) {
     const at = fields.at
       .slice(0, MAX_AT)
-      .map((x) => clean(x, key))
+      .map((x) => clean(x, secrets))
       .filter((x): x is string => x !== undefined);
     if (at.length > 0) reason.at = at;
   }

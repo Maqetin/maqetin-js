@@ -423,11 +423,11 @@ describe('who a track is about', () => {
     c.identify('u_1');
     c.track('after');
     await c.flush();
-    const [before, identify, after] = sent[0]?.body.batch ?? [];
+    const [before, identify, after] = sent.flatMap((s) => s.body.batch);
     expect(before).not.toHaveProperty('userId');
     expect(after).toMatchObject({ userId: 'u_1', anonymousId: identify?.anonymousId });
     expect(before?.anonymousId).toBe(identify?.anonymousId);
-    expect(BatchWireSchema.safeParse(sent[0]?.body).success).toBe(true);
+    for (const s of sent) expect(BatchWireSchema.safeParse(s.body).success).toBe(true);
   });
 
   it('an explicit userId on one track does not stick to the next', async () => {
@@ -435,7 +435,7 @@ describe('who a track is about', () => {
     c.track('a', {}, { userId: 'u_9' });
     c.track('b');
     await c.flush();
-    const [a, b] = sent[0]?.body.batch ?? [];
+    const [a, b] = sent.flatMap((s) => s.body.batch);
     expect(a).toMatchObject({ userId: 'u_9' });
     expect(b).not.toHaveProperty('userId');
   });
@@ -447,7 +447,7 @@ describe('who a track is about', () => {
     c.reset();
     c.track('y');
     await c.flush();
-    const [, tracked, anonymous] = sent[0]?.body.batch ?? [];
+    const [, tracked, anonymous] = sent.flatMap((s) => s.body.batch);
     expect(tracked).toMatchObject({ userId: 'u_1' });
     expect(anonymous).not.toHaveProperty('userId');
     expect(anonymous?.anonymousId).toEqual(expect.any(String));
@@ -485,9 +485,11 @@ describe('who a track is about', () => {
     c.track('a', {}, { userId: 'u_9' });
     c.track('b');
     await c.flush();
-    const [, a, b] = sent[0]?.body.batch ?? [];
+    const [, a, b] = sent.flatMap((s) => s.body.batch);
     expect(a).toMatchObject({ userId: 'u_9' });
     expect(b).toMatchObject({ userId: 'u_1' });
+    // one user per batch: the identity token is checked against every userId in it
+    expect(sent.map((s) => s.body.batch.map((i) => i.userId))).toEqual([['u_1'], ['u_9'], ['u_1']]);
   });
 
   it.each([

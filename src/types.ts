@@ -54,7 +54,8 @@ export type QueueItem = IdentifyItem | TrackItem;
 
 /** Everything the SDK drops is reported here: it never drops silently. */
 export interface MaqetinError {
-  kind: 'rejected' | 'retries_exhausted' | 'queue_full' | 'invalid_call' | 'closed';
+  /** `identity`: calls held for an identity token that could no longer come (`reset()`, another user, `close()`). */
+  kind: 'rejected' | 'retries_exhausted' | 'queue_full' | 'invalid_call' | 'closed' | 'identity';
   message: string;
   /** HTTP status, when the gateway answered. */
   status?: number;
@@ -64,4 +65,19 @@ export interface MaqetinError {
   at?: string[];
   /** How many calls were dropped. */
   dropped: number;
+}
+
+/** Why the SDK asks the host for an identity token: it is about to expire, there is none, or the gateway refused it. */
+export type IdentityTokenReason =
+  | 'expiring'
+  | 'missing'
+  | 'token_expired'
+  | 'invalid_signature'
+  | 'sub_mismatch'
+  | 'no_matching_key'
+  | 'exp_required';
+
+export interface IdentityTokenRequest {
+  userId: string;
+  reason: IdentityTokenReason;
 }
