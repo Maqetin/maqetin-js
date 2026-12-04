@@ -951,7 +951,7 @@ describe('touchpoints', () => {
     });
     expect(dev.tracks('next')[0]?.context?.campaign).toEqual({ source: 'ads' });
     expect(dev.ls.get('maqetin.touchpoint')).toBe(`gclid=Cj0KCQ&fbclid=IwAR0&t=${NOW.getTime()}`);
-    expect(dev.cookies.get('mq_tp')).toBe(dev.ls.get('maqetin.touchpoint'));
+    expect(dev.cookies.get('mq_tp')).toBe(`${dev.ls.get('maqetin.touchpoint')}&s=1`);
 
     vi.setSystemTime(NOW.getTime() + 60_000);
     const reload = dev.client({ consentMode: 'optOut' });
@@ -985,10 +985,8 @@ describe('touchpoints', () => {
       clickIds: { gclid: 'srv' },
       capturedAt: new Date(captured).toISOString(),
     });
-    // the server's cookie holds these click ids: it is not written over
-    expect(dev.cookieLog.filter((e) => e.op === 'write' && e.cookie.startsWith('mq_tp='))).toEqual(
-      [],
-    );
+    // the server's cookie holds these click ids: it keeps its time and only learns they were sent
+    expect(dev.cookies.get('mq_tp')).toBe(`gclid=srv&t=${captured}&s=1`);
   });
 
   it('click ids already sent are not sent again when a server rewrote mq_tp with a new time', async () => {
@@ -1009,6 +1007,28 @@ describe('touchpoints', () => {
     expect(dev.tracks('page.viewed')).toHaveLength(2);
     expect(dev.withClickIds()).toHaveLength(1);
   });
+
+  it.each([
+    ['host-only', undefined],
+    ['on the parent domain, the client host-only', 'brand.example'],
+  ])(
+    'localStorage blocked: the mq_tp cookie (%s) keeps the click ids sent once',
+    async (_name, serverDomain) => {
+      const dev = new Device('https://www.brand.example/landing?gclid=g1');
+      dev.lsBlocked = true;
+      dev.cookies.set('mq_tp', `gclid=g1&t=${NOW.getTime()}`, serverDomain);
+      for (const href of [dev.href, 'https://www.brand.example/other', dev.href]) {
+        dev.href = href;
+        const { c } = dev.client({ consentMode: 'optOut' });
+        await c.flush();
+      }
+      expect(dev.tracks('page.viewed')).toHaveLength(3);
+      expect(dev.withClickIds()).toHaveLength(1);
+      expect(dev.cookies.entries.filter((e) => e.name === 'mq_tp')).toEqual([
+        expect.objectContaining({ value: `gclid=g1&t=${NOW.getTime()}&s=1` }),
+      ]);
+    },
+  );
 
   it('a touchpoint older than 90 days is ignored, and its stored copy deleted', async () => {
     const dev = new Device('https://brand.example/pricing');

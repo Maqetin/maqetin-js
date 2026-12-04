@@ -679,14 +679,43 @@ export class MaqetinClient {
       clickIds === undefined
         ? kept[0]
         : (kept.find((k) => sameClickIds(k.clickIds, clickIds)) ?? { clickIds, capturedAtMs: now });
-    this.#touchpoint = tp;
-    if (tp === undefined) return;
-    const value = encodeTouchpoint(tp);
-    if (read(this.#storage, TOUCHPOINT_KEY) !== value) write(this.#storage, TOUCHPOINT_KEY, value);
-    if (this.#cookies !== undefined && !(cookie && sameClickIds(cookie.clickIds, tp.clickIds))) {
-      const left = Math.floor((tp.capturedAtMs + TOUCHPOINT_MAX_AGE_MS - now) / 1_000);
-      if (left > 0) this.#setCookie(MQ_TP, value, left);
+    if (tp === undefined) {
+      this.#touchpoint = undefined;
+      return;
     }
+    // `localStorage` keeps the touchpoint alone; whether it was sent is in `maqetin.touchpointSent`
+    const value = encodeTouchpoint({ clickIds: tp.clickIds, capturedAtMs: tp.capturedAtMs });
+    if (read(this.#storage, TOUCHPOINT_KEY) !== value) write(this.#storage, TOUCHPOINT_KEY, value);
+    const sent =
+      (cookie?.sent === true && sameClickIds(cookie.clickIds, tp.clickIds)) || this.#wasSent(tp);
+    this.#touchpoint = {
+      clickIds: tp.clickIds,
+      capturedAtMs: tp.capturedAtMs,
+      ...(sent ? { sent } : {}),
+    };
+    this.#keepTouchpointCookie(cookie, now);
+  }
+
+  /**
+   * Writes `mq_tp` unless it already holds the touchpoint's click ids and, once they were sent, `s=1`: a page whose
+   * `localStorage` is gone then still knows not to send them again. It expires 90 days after the capture.
+   */
+  #keepTouchpointCookie(cookie: StoredTouchpoint | undefined, now: number): void {
+    const tp = this.#touchpoint;
+    if (this.#cookies === undefined || tp === undefined) return;
+    if (cookie && sameClickIds(cookie.clickIds, tp.clickIds) && (cookie.sent || !tp.sent)) return;
+    const left = Math.floor((tp.capturedAtMs + TOUCHPOINT_MAX_AGE_MS - now) / 1_000);
+    if (left > 0) this.#setCookie(MQ_TP, encodeTouchpoint(tp), left);
+  }
+
+  /** Whether these click ids were sent, as this page or `maqetin.touchpointSent` remembers it. */
+  #wasSent(tp: StoredTouchpoint): boolean {
+    // the same click ids are the same touchpoint, whatever time a later write gave them
+    const same = (other: StoredTouchpoint | undefined) =>
+      other !== undefined && sameClickIds(other.clickIds, tp.clickIds);
+    return (
+      same(this.#touchpointSent) || same(decodeTouchpoint(read(this.#storage, TOUCHPOINT_SENT_KEY)))
+    );
   }
 
   /** Ad storage consent is withdrawn: the touchpoint is forgotten and deleted. */
@@ -703,15 +732,7 @@ export class MaqetinClient {
   /** The touchpoint's click ids, once: on the first event after it was captured, then never again for it. */
   #clickIdsDue(): StoredTouchpoint | undefined {
     const tp = this.#touchpoint;
-    if (tp === undefined) return undefined;
-    // the same click ids are the same touchpoint, whatever time a later write gave them
-    const sent = (other: StoredTouchpoint | undefined) =>
-      other !== undefined && sameClickIds(other.clickIds, tp.clickIds);
-    if (
-      sent(this.#touchpointSent) ||
-      sent(decodeTouchpoint(read(this.#storage, TOUCHPOINT_SENT_KEY)))
-    )
-      return undefined;
+    if (tp === undefined || tp.sent || this.#wasSent(tp)) return undefined;
     this.#touchpointPending = tp;
     return tp;
   }
@@ -724,6 +745,14 @@ export class MaqetinClient {
     if (queued && pending !== undefined && this.#adCollecting) {
       this.#touchpointSent = pending;
       write(this.#storage, TOUCHPOINT_SENT_KEY, encodeTouchpoint(pending));
+      if (
+        this.#touchpoint !== undefined &&
+        sameClickIds(this.#touchpoint.clickIds, pending.clickIds)
+      ) {
+        this.#touchpoint = { ...this.#touchpoint, sent: true };
+        this.#keepTouchpointCookie(decodeTouchpoint(this.#cookies?.get(MQ_TP)), Date.now());
+        this.#reportHidden();
+      }
     }
     return queued;
   }

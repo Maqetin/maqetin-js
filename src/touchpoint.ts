@@ -107,16 +107,18 @@ export const MQ_TP_MAX_AGE = 90 * 24 * 60 * 60;
 export const FBC = '_fbc';
 export const FBC_MAX_AGE = 90 * 24 * 60 * 60;
 
-/** The click ids of a touchpoint and when they were captured (ms since the epoch). */
+/** The click ids of a touchpoint, when they were captured (ms since the epoch), and whether the web SDK sent them. */
 export interface StoredTouchpoint {
   clickIds: ClickIds;
   capturedAtMs: number;
+  sent?: true;
 }
 
 /**
- * The `mq_tp` value: the click ids as query pairs in `CLICK_ID_KEYS` order, then `t=<capture time in ms>`. Every
- * character is one a cookie value may hold (no space, comma, semicolon, quote or backslash), and every language decodes
- * it with its URL query parser. Example: `gclid=Cj0K&fbclid=IwAR0&t=1792749600000`.
+ * The `mq_tp` value: the click ids as query pairs in `CLICK_ID_KEYS` order, then `t=<capture time in ms>`, then `s=1`
+ * once the web SDK has sent them (the server helper never writes it). Every character is one a cookie value may hold
+ * (no space, comma, semicolon, quote or backslash), and every language decodes it with its URL query parser. Example:
+ * `gclid=Cj0K&fbclid=IwAR0&t=1792749600000`.
  */
 export function encodeTouchpoint(tp: StoredTouchpoint): string {
   const parts: string[] = [];
@@ -125,6 +127,7 @@ export function encodeTouchpoint(tp: StoredTouchpoint): string {
     if (value !== undefined) parts.push(`${key}=${encodeURIComponent(value)}`);
   }
   parts.push(`t=${Math.floor(tp.capturedAtMs)}`);
+  if (tp.sent === true) parts.push('s=1');
   return parts.join('&');
 }
 
@@ -143,8 +146,10 @@ export function decodeTouchpoint(value: string | undefined): StoredTouchpoint | 
   if (value === undefined || value === '') return undefined;
   const clickIds: ClickIds = {};
   let capturedAtMs: number | undefined;
+  let sent = false;
   for (const [key, v] of pairs(value)) {
-    if (key === 't') {
+    if (key === 's') sent = v === '1';
+    else if (key === 't') {
       const t = /^\d{1,15}$/.test(v) ? Number(v) : Number.NaN;
       if (Number.isSafeInteger(t)) capturedAtMs = t;
     } else if (
@@ -158,7 +163,7 @@ export function decodeTouchpoint(value: string | undefined): StoredTouchpoint | 
     }
   }
   if (capturedAtMs === undefined || Object.keys(clickIds).length === 0) return undefined;
-  return { clickIds, capturedAtMs };
+  return sent ? { clickIds, capturedAtMs, sent } : { clickIds, capturedAtMs };
 }
 
 const MAX_AGE_MS = MQ_TP_MAX_AGE * 1_000;
