@@ -514,6 +514,7 @@ export class MaqetinClient {
   wipeLocalData(): void {
     if (this.#collecting) this.#stop();
     else this.#forgetStoredIds();
+    this.#cookies?.remove(FBC);
     remove(this.#storage, CONSENT_KEY);
     this.#consent = unsetConsent();
     if (this.#analyticsAllowed()) this.#start();
@@ -569,6 +570,7 @@ export class MaqetinClient {
     this.#keepAnonymousId(this.#anonymousId);
     this.#userId = storedUserId(this.#storage);
     if (this.#adAllowed()) this.#startAds();
+    else this.#forgetFbcIfDenied();
     this.#reportHidden();
   }
 
@@ -607,7 +609,15 @@ export class MaqetinClient {
       remove(this.#storage, key);
     this.#cookies?.remove(MQ_AID);
     this.#cookies?.remove(MQ_TP);
-    this.#cookies?.remove(FBC);
+    this.#forgetFbcIfDenied();
+  }
+
+  /**
+   * `_fbc` is an ad platform's click cookie, which its own script may have set under an ads grant: only a denial of ad
+   * storage (or `wipeLocalData()`) deletes it, never an `analytics` answer.
+   */
+  #forgetFbcIfDenied(): void {
+    if (this.#consent.adStorage === 'denied') this.#cookies?.remove(FBC);
   }
 
   /** A cookie a server set wins over `localStorage`: script storage is the one Safari deletes. */

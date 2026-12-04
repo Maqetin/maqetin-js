@@ -497,7 +497,7 @@ describe('consent', () => {
       .filter((e) => e.op === 'write')
       .map((e) => (e as { cookie: string }).cookie);
     expect(expired).toEqual(
-      ['mq_aid', 'mq_tp', '_fbc'].flatMap((name) => [
+      ['mq_aid', 'mq_tp'].flatMap((name) => [
         `${name}=; Max-Age=0; Path=/; SameSite=Lax; Secure`,
         `${name}=; Max-Age=0; Path=/; Domain=www.brand.example; SameSite=Lax; Secure`,
         `${name}=; Max-Age=0; Path=/; Domain=brand.example; SameSite=Lax; Secure`,
@@ -900,9 +900,30 @@ describe('where the anonymous id lives', () => {
     expect(dev.cookies.entries).toEqual([]);
   });
 
+  it('an analytics withdrawal leaves _fbc alone: an ad platform may hold it under its own ads grant', () => {
+    const dev = new Device('https://www.brand.example/');
+    dev.cookies.set('_fbc', `fb.1.${NOW.getTime()}.IwAR0`, 'brand.example');
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    c.optOut();
+    expect(dev.cookies.has('_fbc')).toBe(true);
+  });
+
+  it('a start with ad storage denied expires _fbc', () => {
+    const dev = new Device('https://www.brand.example/');
+    dev.cookies.set('_fbc', `fb.1.${NOW.getTime()}.IwAR0`, 'brand.example');
+    dev.client({
+      consent: { analytics: 'granted', adStorage: 'denied' },
+      autoPageViews: false,
+    });
+    expect(dev.cookies.has('_fbc')).toBe(false);
+  });
+
   it.each([
-    ['analytics is withdrawn', (c: MaqetinClient) => c.optOut()],
     ['ad storage is withdrawn', (c: MaqetinClient) => c.setConsent({ adStorage: 'denied' })],
+    [
+      'analytics and ad storage are denied',
+      (c: MaqetinClient) => c.setConsent({ analytics: 'denied', adStorage: 'denied' }),
+    ],
     ['wipeLocalData()', (c: MaqetinClient) => c.wipeLocalData()],
   ])('the _fbc cookie a server set is expired in every scope when %s', (_name, act) => {
     const dev = new Device('https://www.brand.example/');
