@@ -69,7 +69,7 @@ mq.optIn();  // setConsent({ analytics: 'granted' })
 mq.optOut(); // setConsent({ analytics: 'denied' })
 ```
 
-- **Purposes.** `analytics`, `adStorage`, `adUserData`, `adPersonalization` and `push`, each `granted`, `denied` or `unset`. A purpose you leave out keeps its value. `unset` counts as `denied` in `required` mode and as allowed in `optOut` mode. The SDK keeps the record in `maqetin.consent` and merges the `consent` option over it at start; a start whose consent no longer allows what the last visit's did deletes the stored ids. So does an explicit denial (`analytics` denied, or child-directed) at start or later, even of ids an older version kept before it asked for consent; `unset` deletes nothing.
+- **Purposes.** `analytics`, `adStorage`, `adUserData`, `adPersonalization` and `push`, each `granted`, `denied` or `unset`. A purpose you leave out keeps its value. `unset` counts as `denied` in `required` mode and as allowed in `optOut` mode. The SDK keeps the record in `maqetin.consent` and merges the `consent` option over it at start; a start whose consent no longer allows what the last visit's did deletes the stored ids. So does an explicit denial (`analytics` denied, or child-directed) at start or later, even of ids an older version kept before it asked for consent. A visitor who never decided keeps them.
 - **What each one gates.** `analytics`: everything. `adStorage`: the click ids of the landing URL (`gclid`, `fbclid`, `msclkid` and the others) and `userAgentData`. The other three only travel in the snapshot, for the server to respect.
 - **Every event carries the snapshot** in `context.consent`: the five purposes, `gpc`, `childDirected`, `v` and `ts` (when `setConsent` was last called). It goes even with `disableAutoCollection: true`.
 - **A grant** reads the ids from the device (or makes new ones), and sends the view of the current page when page views are on.
@@ -309,6 +309,8 @@ await mq.shutdown();
 `mq.touchpoints.fromRequest(request, options)` runs on your server when a visitor lands. It reads the ad click ids (`gclid`, `fbclid`, `msclkid` and the others) and the UTM parameters of the request URL, reads the visitor's `mq_aid` cookie, and answers the `Set-Cookie` values that keep them on your own domain.
 
 Why on the server: Safari can cut a cookie written by a script to 24 hours on a tab opened from an ad, and deletes script-written storage after 7 days in which the visitor does not interact with the site. A first-party cookie set by your own server in a response is not capped. Set it there and the click id survives until the visitor signs up or buys, so the conversion can be traced to the ad.
+
+Once the web SDK has sent the click ids it rewrites `mq_tp` from the page with `s=1`, so from then on that cookie has a script cookie's life (24 hours on a tab opened from an ad); the click ids are with Maqetin by then. `mq_aid` and `_fbc` keep the life your server gave them.
 
 **Consent.** Nothing is written unless you pass `consent: { adStorage: 'granted' }`, or `jurisdiction: 'opt-out'` for a visitor who has not denied. `adStorage: 'denied'` always wins. Otherwise `setCookies` is empty, `anonymousId` is absent and nothing is sent. The click ids and campaign of the URL are still returned: reading the request URL stores nothing on the device.
 
