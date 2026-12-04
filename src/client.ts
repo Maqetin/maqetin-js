@@ -58,6 +58,7 @@ import {
 import {
   decodeTouchpoint,
   encodeTouchpoint,
+  FBC,
   landingFromUrl,
   MQ_AID,
   MQ_AID_MAX_AGE,
@@ -600,6 +601,7 @@ export class MaqetinClient {
       remove(this.#storage, key);
     this.#cookies?.remove(MQ_AID);
     this.#cookies?.remove(MQ_TP);
+    this.#cookies?.remove(FBC);
   }
 
   /** A cookie a server set wins over `localStorage`: script storage is the one Safari deletes. */
@@ -693,6 +695,7 @@ export class MaqetinClient {
     remove(this.#storage, TOUCHPOINT_KEY);
     remove(this.#storage, TOUCHPOINT_SENT_KEY);
     this.#cookies?.remove(MQ_TP);
+    this.#cookies?.remove(FBC);
   }
 
   /** The touchpoint's click ids, once: on the first event after it was captured, then never again for it. */

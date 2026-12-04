@@ -16,7 +16,7 @@ const ID_KEYS = [
   'maqetin.touchpoint',
   'maqetin.touchpointSent',
 ];
-const ID_COOKIES = ['mq_aid', 'mq_tp'];
+const ID_COOKIES = ['mq_aid', 'mq_tp', '_fbc'];
 
 type Value = 'granted' | 'denied' | 'unset';
 type Item = Record<string, unknown> & {
@@ -497,7 +497,7 @@ describe('consent', () => {
       .filter((e) => e.op === 'write')
       .map((e) => (e as { cookie: string }).cookie);
     expect(expired).toEqual(
-      ['mq_aid', 'mq_tp'].flatMap((name) => [
+      ['mq_aid', 'mq_tp', '_fbc'].flatMap((name) => [
         `${name}=; Max-Age=0; Path=/; SameSite=Lax; Secure`,
         `${name}=; Max-Age=0; Path=/; Domain=www.brand.example; SameSite=Lax; Secure`,
         `${name}=; Max-Age=0; Path=/; Domain=brand.example; SameSite=Lax; Secure`,
@@ -851,6 +851,19 @@ describe('where the anonymous id lives', () => {
     const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
     c.optOut();
     expect(dev.cookies.entries).toEqual([]);
+  });
+
+  it.each([
+    ['analytics is withdrawn', (c: MaqetinClient) => c.optOut()],
+    ['ad storage is withdrawn', (c: MaqetinClient) => c.setConsent({ adStorage: 'denied' })],
+    ['wipeLocalData()', (c: MaqetinClient) => c.wipeLocalData()],
+  ])('the _fbc cookie a server set is expired in every scope when %s', (_name, act) => {
+    const dev = new Device('https://www.brand.example/');
+    dev.cookies.set('_fbc', `fb.1.${NOW.getTime()}.IwAR0`, 'brand.example');
+    dev.cookies.set('_fbc', `fb.2.${NOW.getTime()}.IwAR0`);
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    act(c);
+    expect(dev.cookies.has('_fbc')).toBe(false);
   });
 
   it('a cookie the SDK cannot replace (another path) is reported, once the write is read back', async () => {
