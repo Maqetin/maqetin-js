@@ -991,6 +991,25 @@ describe('touchpoints', () => {
     );
   });
 
+  it('click ids already sent are not sent again when a server rewrote mq_tp with a new time', async () => {
+    const dev = new Device();
+    await dev.client({ consentMode: 'optOut' }).c.flush();
+    expect(dev.withClickIds()).toHaveLength(1);
+    vi.setSystemTime(NOW.getTime() + DAY);
+    dev.cookies.set(
+      'mq_tp',
+      encodeTouchpoint({
+        clickIds: { gclid: 'Cj0KCQ', fbclid: 'IwAR0' },
+        capturedAtMs: Date.now(),
+      }),
+    );
+    dev.ls.delete('maqetin.touchpoint');
+    dev.href = 'https://brand.example/pricing';
+    await dev.client({ consentMode: 'optOut' }).c.flush();
+    expect(dev.tracks('page.viewed')).toHaveLength(2);
+    expect(dev.withClickIds()).toHaveLength(1);
+  });
+
   it('a touchpoint older than 90 days is ignored, and its stored copy deleted', async () => {
     const dev = new Device('https://brand.example/pricing');
     dev.ls.set(

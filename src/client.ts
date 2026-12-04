@@ -59,6 +59,7 @@ import {
   decodeTouchpoint,
   encodeTouchpoint,
   FBC,
+  isFresh,
   landingFromUrl,
   MQ_AID,
   MQ_AID_MAX_AGE,
@@ -142,7 +143,6 @@ function isAnonymousId(value: string | undefined): value is string {
 }
 
 const TOUCHPOINT_MAX_AGE_MS = MQ_TP_MAX_AGE * 1_000;
-const CLOCK_SKEW_MS = 24 * 60 * 60 * 1_000;
 
 /**
  * Where the batches go: an http(s) address, or, on a web page, a path on the page's own origin (a first-party proxy,
@@ -260,9 +260,9 @@ export class MaqetinClient {
   #deviceId: string | undefined;
   #touchpoint: StoredTouchpoint | undefined;
   /** The touchpoint last sent, for a storage that cannot keep it. */
-  #touchpointSent: string | undefined;
+  #touchpointSent: StoredTouchpoint | undefined;
   /** The touchpoint of the event being made: marked sent once the queue took the event. */
-  #touchpointPending: string | undefined;
+  #touchpointPending: StoredTouchpoint | undefined;
   readonly #channel: Channel;
   readonly #autoCollect: boolean;
   readonly #onError: (err: MaqetinError) => void;
@@ -667,11 +667,7 @@ export class MaqetinClient {
     this.#adCollecting = true;
     if (!this.#autoCollect) return;
     const now = Date.now();
-    // a capture time a day ahead of this clock is a clock that runs fast; further ahead it is garbage
-    const fresh = (tp: StoredTouchpoint | undefined): tp is StoredTouchpoint =>
-      tp !== undefined &&
-      now - tp.capturedAtMs <= TOUCHPOINT_MAX_AGE_MS &&
-      tp.capturedAtMs - now <= CLOCK_SKEW_MS;
+    const fresh = (tp: StoredTouchpoint | undefined): tp is StoredTouchpoint => isFresh(tp, now);
     const href = g.location?.href;
     const clickIds = typeof href === 'string' ? landingFromUrl(href)?.clickIds : undefined;
     const cookie = decodeTouchpoint(this.#cookies?.get(MQ_TP));
@@ -708,10 +704,15 @@ export class MaqetinClient {
   #clickIdsDue(): StoredTouchpoint | undefined {
     const tp = this.#touchpoint;
     if (tp === undefined) return undefined;
-    const value = encodeTouchpoint(tp);
-    if (value === this.#touchpointSent || value === read(this.#storage, TOUCHPOINT_SENT_KEY))
+    // the same click ids are the same touchpoint, whatever time a later write gave them
+    const sent = (other: StoredTouchpoint | undefined) =>
+      other !== undefined && sameClickIds(other.clickIds, tp.clickIds);
+    if (
+      sent(this.#touchpointSent) ||
+      sent(decodeTouchpoint(read(this.#storage, TOUCHPOINT_SENT_KEY)))
+    )
       return undefined;
-    this.#touchpointPending = value;
+    this.#touchpointPending = tp;
     return tp;
   }
 
@@ -722,7 +723,7 @@ export class MaqetinClient {
     const queued = this.#queue.push(this.#withToken(call));
     if (queued && pending !== undefined && this.#adCollecting) {
       this.#touchpointSent = pending;
-      write(this.#storage, TOUCHPOINT_SENT_KEY, pending);
+      write(this.#storage, TOUCHPOINT_SENT_KEY, encodeTouchpoint(pending));
     }
     return queued;
   }

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { BatchWireSchema } from '../../test/wire.js';
-import { decodeTouchpoint } from '../touchpoint.js';
+import { decodeTouchpoint, encodeTouchpoint } from '../touchpoint.js';
 import { MaqetinServer, type ServerFetchLike } from './index.js';
 import { touchpointCookies } from './touchpoints.js';
 
@@ -164,6 +164,22 @@ describe('touchpointCookies', () => {
       setCookies: [],
     });
     expect(out.anonymousId).toBeUndefined();
+  });
+
+  it('keeps an mq_tp that holds the same click ids and is not older than 90 days, with its time', () => {
+    const DAY = 24 * 60 * 60 * 1_000;
+    const mqTp = (clickIds: Record<string, string>, t: number) =>
+      encodeTouchpoint({ clickIds, capturedAtMs: t });
+    const writes = (cookie: string) =>
+      touchpointCookies({
+        ...base,
+        url: 'https://example.com/?gclid=g1&fbclid=F1',
+        cookieHeader: `mq_aid=a_1; _fbc=fb.1.1.F1; mq_tp=${cookie}`,
+      }).writes.map((w) => w.name);
+    expect(writes(mqTp({ fbclid: 'F1', gclid: 'g1' }, NOW - 89 * DAY))).toEqual([]);
+    expect(writes(mqTp({ gclid: 'g1' }, NOW - DAY))).toEqual(['mq_tp']);
+    expect(writes(mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW - 91 * DAY))).toEqual(['mq_tp']);
+    expect(writes(mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW + 2 * DAY))).toEqual(['mq_tp']);
   });
 
   it('overwrites a garbage mq_tp when the URL has click ids', () => {

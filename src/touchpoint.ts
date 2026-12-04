@@ -161,6 +161,18 @@ export function decodeTouchpoint(value: string | undefined): StoredTouchpoint | 
   return { clickIds, capturedAtMs };
 }
 
+const MAX_AGE_MS = MQ_TP_MAX_AGE * 1_000;
+const CLOCK_SKEW_MS = 24 * 60 * 60 * 1_000;
+
+/** A touchpoint at most 90 days old. A capture time a day ahead is a clock that runs fast; further ahead it is garbage. */
+export function isFresh(tp: StoredTouchpoint | undefined, nowMs: number): tp is StoredTouchpoint {
+  return (
+    tp !== undefined &&
+    nowMs - tp.capturedAtMs <= MAX_AGE_MS &&
+    tp.capturedAtMs - nowMs <= CLOCK_SKEW_MS
+  );
+}
+
 /** True when two sets of click ids hold the same names and values. */
 export function sameClickIds(a: ClickIds, b: ClickIds): boolean {
   return CLICK_ID_KEYS.every((key) => a[key] === b[key]);

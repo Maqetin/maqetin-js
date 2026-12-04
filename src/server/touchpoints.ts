@@ -2,10 +2,12 @@
 // the first-party cookies that keep them. A cookie the site's own server sets outlives one a script sets in Safari.
 import {
   type ClickIds,
+  decodeTouchpoint,
   encodeTouchpoint,
   FBC,
   FBC_MAX_AGE,
   isCookieValue,
+  isFresh,
   type Landing,
   landingFromUrl,
   MQ_AID,
@@ -13,6 +15,7 @@ import {
   MQ_TP,
   MQ_TP_MAX_AGE,
   parseCookies,
+  sameClickIds,
   serializeCookie,
 } from '../touchpoint.js';
 
@@ -155,9 +158,11 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
     }
   }
 
-  // `mq_tp` always takes the latest click ids, so an old or foreign value is replaced
+  // `mq_tp` takes the latest click ids; one that holds them already keeps its capture time and is not written again
   if (clickIds !== undefined) {
-    write(MQ_TP, encodeTouchpoint({ clickIds, capturedAtMs: input.nowMs }));
+    const kept = decodeTouchpoint(cookies[MQ_TP]);
+    if (!(isFresh(kept, input.nowMs) && sameClickIds(kept.clickIds, clickIds)))
+      write(MQ_TP, encodeTouchpoint({ clickIds, capturedAtMs: input.nowMs }));
     const fbclid = clickIds.fbclid;
     if (fbclid !== undefined && isCookieValue(fbclid) && parsed !== undefined) {
       const stored = cookies[FBC];

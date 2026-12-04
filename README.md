@@ -327,7 +327,7 @@ const { anonymousId, clickIds, campaign, setCookies } = mq.touchpoints.fromReque
 | Cookie | Value | Lifetime | Attributes | Written when |
 |---|---|---|---|---|
 | `mq_aid` | The visitor's anonymous id | 395 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | It is absent or not valid |
-| `mq_tp` | The latest click ids and when they were captured, `gclid=…&t=<ms>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries a click id |
+| `mq_tp` | The latest click ids and when they were captured, `gclid=…&t=<ms>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries click ids that `mq_tp` does not already hold from the last 90 days |
 | `_fbc` | Meta's click cookie, `fb.<subdomain index>.<time ms>.<fbclid>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries an `fbclid` and `_fbc` is absent or holds another one |
 
 None is `HttpOnly`: the web SDK reads them.
