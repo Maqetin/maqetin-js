@@ -1025,7 +1025,7 @@ describe('touchpoints', () => {
       clickIds: { gclid: 'Cj0KCQ', fbclid: 'IwAR0' },
       capturedAt: NOW.toISOString(),
     });
-    expect(dev.tracks('next')[0]?.context?.campaign).toEqual({ source: 'ads' });
+    expect(dev.tracks('next')[0]?.context?.campaign).toBeUndefined();
     expect(dev.ls.get('maqetin.touchpoint')).toBe(`gclid=Cj0KCQ&fbclid=IwAR0&t=${NOW.getTime()}`);
     expect(dev.cookies.get('mq_tp')).toBe(dev.ls.get('maqetin.touchpoint'));
 
@@ -1034,7 +1034,52 @@ describe('touchpoints', () => {
     reload.c.track('after-reload');
     await reload.c.flush();
     expect(dev.withClickIds()).toHaveLength(1);
+    expect(dev.sent.filter((i) => i.context?.campaign !== undefined)).toHaveLength(1);
     expect(dev.invalid).toEqual([]);
+  });
+
+  it('a UTM-only landing sends its campaign once: on the first track, never on an identify or the next track', async () => {
+    const dev = new Device('https://brand.example/landing?utm_source=linkedin&utm_campaign=b2b');
+    const { c } = dev.client({ consent: { analytics: 'granted' }, autoPageViews: false });
+    c.identify('u_1');
+    c.track('pricing.viewed');
+    c.track('signed.up');
+    await c.flush();
+    const withCampaign = dev.sent.filter((i) => i.context?.campaign !== undefined);
+    expect(withCampaign).toHaveLength(1);
+    expect(withCampaign[0]).toMatchObject({ type: 'track', event: 'pricing.viewed' });
+    expect(withCampaign[0]?.context?.campaign).toEqual({ source: 'linkedin', name: 'b2b' });
+  });
+
+  it('a new campaign on the same page is a new touch; going back to one already sent is not', async () => {
+    const dev = new Device('https://brand.example/?utm_source=google');
+    const { c } = dev.client({ consent: { analytics: 'granted' }, autoPageViews: false });
+    c.track('a');
+    dev.href = 'https://brand.example/?utm_source=tiktok';
+    c.track('b');
+    dev.href = 'https://brand.example/?utm_source=google';
+    c.track('c');
+    await c.flush();
+    const source = (i: Item) => (i.context?.campaign as { source?: string } | undefined)?.source;
+    expect(dev.sent.map(source)).toEqual(['google', 'tiktok', undefined]);
+  });
+
+  it('without ad storage the campaign still goes once, without click ids', async () => {
+    const dev = new Device();
+    const { c } = dev.client({ consent: { analytics: 'granted', adStorage: 'denied' } });
+    c.track('next');
+    await c.flush();
+    expect(dev.tracks('page.viewed')[0]?.context?.campaign).toEqual({ source: 'ads' });
+    expect(dev.tracks('next')[0]?.context?.campaign).toBeUndefined();
+  });
+
+  it('a refused track does not use up the campaign', async () => {
+    const dev = new Device('https://brand.example/?utm_source=google');
+    const { c } = dev.client({ consent: { analytics: 'granted' }, autoPageViews: false });
+    c.track('too.big', { blob: 'x'.repeat(40_000) });
+    c.track('next');
+    await c.flush();
+    expect(dev.tracks('next')[0]?.context?.campaign).toEqual({ source: 'google' });
   });
 
   it('an identify never carries the click ids: the next track does (a touchpoint is made from a track)', async () => {

@@ -264,6 +264,9 @@ export class MaqetinClient {
   #touchpointSent: StoredTouchpoint | undefined;
   /** The touchpoint of the event being made: marked sent once the queue took the event. */
   #touchpointPending: StoredTouchpoint | undefined;
+  /** The UTM campaigns already sent from this page (as JSON), and the one the event being built carries. */
+  readonly #campaignsSent = new Set<string>();
+  #campaignPending: string | undefined;
   readonly #channel: Channel;
   readonly #autoCollect: boolean;
   readonly #onError: (err: MaqetinError) => void;
@@ -600,6 +603,7 @@ export class MaqetinClient {
     this.#deviceId = undefined;
     this.#touchpoint = undefined;
     this.#touchpointSent = undefined;
+    this.#campaignsSent.clear();
     this.#forgetStoredIds();
     // last: an onError that calls back in finds nothing collecting
     if (dropped > 0)
@@ -741,13 +745,38 @@ export class MaqetinClient {
   /** Queues an event; the click ids it carries count as sent only once it is queued. */
   #push(call: QueuedCall): boolean {
     const pending = this.#touchpointPending;
+    const campaign = this.#campaignPending;
     this.#touchpointPending = undefined;
+    this.#campaignPending = undefined;
     const queued = this.#queue.push(this.#withToken(call));
+    if (queued && campaign !== undefined) {
+      if (this.#campaignsSent.size >= 32) this.#campaignsSent.clear();
+      this.#campaignsSent.add(campaign);
+    }
     if (queued && pending !== undefined && this.#adCollecting) {
       this.#touchpointSent = pending;
       write(this.#storage, TOUCHPOINT_SENT_KEY, encodeTouchpoint(pending));
     }
     return queued;
+  }
+
+  /**
+   * Whether the event being built is the touch of the page's UTM campaign. A touchpoint is one per landing, so the
+   * campaign goes once: with the click ids when they are due, never again once they were sent (a reload of the
+   * landing page), and otherwise on the first track of each campaign value this page sees.
+   */
+  #campaignDue(utm: EventContext['campaign'], clickIdsDue: boolean): boolean {
+    if (clickIdsDue) return true;
+    if (utm === undefined) return false;
+    const key = JSON.stringify(utm);
+    if (this.#campaignsSent.has(key)) return false;
+    if (this.#adCollecting && this.#touchpoint !== undefined) {
+      const href = g.location?.href;
+      const urlIds = typeof href === 'string' ? landingFromUrl(href)?.clickIds : undefined;
+      if (urlIds !== undefined && sameClickIds(urlIds, this.#touchpoint.clickIds)) return false;
+    }
+    this.#campaignPending = key;
+    return true;
   }
 
   /**
@@ -913,19 +942,23 @@ export class MaqetinClient {
   /** The consent snapshot always; the auto-collected fields unless turned off; the ad fields with ad storage consent. */
   #context(touch: boolean): EventContext {
     this.#touchpointPending = undefined;
+    this.#campaignPending = undefined;
     const consent = consentSnapshot(this.#consent, this.#childDirected);
     if (!this.#autoCollect) return { consent };
     const ctx = collectContext(this.#storage, this.#device());
+    const utm = ctx.campaign;
+    delete ctx.campaign;
     if (this.#adCollecting) {
       const ua = userAgentData();
       if (ua !== undefined) ctx.userAgentData = ua;
-      const tp = touch ? this.#clickIdsDue() : undefined;
-      if (tp !== undefined)
-        ctx.campaign = {
-          ...ctx.campaign,
-          clickIds: tp.clickIds,
-          capturedAt: new Date(tp.capturedAtMs).toISOString(),
-        };
+    }
+    const tp = touch && this.#adCollecting ? this.#clickIdsDue() : undefined;
+    if (touch && this.#campaignDue(utm, tp !== undefined)) {
+      ctx.campaign = { ...utm };
+      if (tp !== undefined) {
+        ctx.campaign.clickIds = tp.clickIds;
+        ctx.campaign.capturedAt = new Date(tp.capturedAtMs).toISOString();
+      }
     }
     ctx.consent = consent;
     return ctx;
