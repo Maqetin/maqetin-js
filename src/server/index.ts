@@ -391,7 +391,9 @@ export class MaqetinServer {
             ? undefined
             : {
                 ...tp.campaign,
-                ...(tp.clickIds === undefined ? {} : { capturedAt: new Date(nowMs).toISOString() }),
+                ...(tp.clickIds === undefined
+                  ? {}
+                  : { capturedAt: new Date(tp.capturedAtMs ?? nowMs).toISOString() }),
               };
         const queued = this.#safeBuild(
           'track',

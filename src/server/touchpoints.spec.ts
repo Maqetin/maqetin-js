@@ -186,6 +186,7 @@ describe('touchpointCookies', () => {
       mqTp({ gclid: 'g1' }, NOW - DAY),
       mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW - 91 * DAY),
       mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW + 2 * DAY),
+      mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW + 60 * 60 * 1_000),
     ]) {
       const out = run(cookie);
       expect(out.writes.map((w) => w.name)).toEqual(['mq_tp']);
@@ -312,6 +313,22 @@ describe('MaqetinServer touchpoints.fromRequest', () => {
       },
     });
     expect(JSON.stringify(item)).not.toMatch(/trusted|user:pw|secret/);
+  });
+
+  it('with send: true on a re-landing with the same click ids, capturedAt is the first capture', async () => {
+    const f = eventsFetch();
+    const mq = server(f.fetch);
+    const first = Date.now() - 24 * 60 * 60 * 1_000;
+    mq.touchpoints.fromRequest(
+      request('https://example.com/?gclid=g1', {
+        cookie: `mq_aid=a_1; mq_tp=${encodeTouchpoint({ clickIds: { gclid: 'g1' }, capturedAtMs: first })}`,
+      }),
+      { consent: { adStorage: 'granted' }, send: true },
+    );
+    await mq.flush();
+    const item = (f.sent[0] as { batch: Array<{ context: { campaign: { capturedAt: string } } }> })
+      .batch[0];
+    expect(item?.context.campaign.capturedAt).toBe(new Date(first).toISOString());
   });
 
   it('with send: true but no consent sends nothing and writes nothing', async () => {

@@ -333,7 +333,7 @@ const { anonymousId, clickIds, campaign, setCookies } = mq.touchpoints.fromReque
 | `mq_tp` | The latest click ids and when they were captured, `gclid=…&t=<ms>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries click ids. If `mq_tp` already holds the same ones from the last 90 days, it is written again with their first capture time and the rest of its life, so a cookie the page wrote becomes one your server set |
 | `_fbc` | Meta's click cookie, `fb.<subdomain index>.<time ms>.<fbclid>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries an `fbclid` and `_fbc` is absent or holds another one |
 
-None is `HttpOnly`: the web SDK reads `mq_aid` and `mq_tp`. All are `Secure`, so a page served over plain `http:` can neither read nor delete them. `_fbc` is for the ad platforms' own scripts and for conversion uploads.
+None is `HttpOnly`: the web SDK reads `mq_aid` and `mq_tp`. All are `Secure`, so a page served over plain `http:` (other than `localhost`) can neither read nor delete them. `_fbc` is for the ad platforms' own scripts and for conversion uploads.
 
 **Next.js middleware.** Run it on page navigations only, not on assets or API routes:
 

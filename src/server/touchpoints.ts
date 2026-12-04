@@ -73,6 +73,8 @@ export interface TouchpointCookies {
   setCookies: string[];
   /** The request URL when it is absolute http(s). */
   parsed?: ParsedUrl;
+  /** When the touchpoint `mq_tp` now holds was captured (ms), when one was written. */
+  capturedAtMs?: number;
 }
 
 /** The parts of a parsed URL the helper reads. This source loads no DOM or Node types, so `URL` is reached this way. */
@@ -165,10 +167,21 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
   // is written again from here so a cookie the page wrote (capped in some browsers) becomes a server cookie
   if (clickIds !== undefined) {
     const kept = decodeTouchpoint(cookies[MQ_TP]);
-    if (isFresh(kept, input.nowMs) && sameClickIds(kept.clickIds, clickIds)) {
+    // a capture time ahead of this server's clock is not kept: the cookie would outlive the 90 days
+    if (
+      isFresh(kept, input.nowMs) &&
+      kept.capturedAtMs <= input.nowMs &&
+      sameClickIds(kept.clickIds, clickIds)
+    ) {
       const left = Math.floor((kept.capturedAtMs + MQ_TP_MAX_AGE * 1000 - input.nowMs) / 1000);
-      if (left > 0) write(MQ_TP, encodeTouchpoint(kept), left);
-    } else write(MQ_TP, encodeTouchpoint({ clickIds, capturedAtMs: input.nowMs }));
+      if (left > 0) {
+        write(MQ_TP, encodeTouchpoint(kept), left);
+        out.capturedAtMs = kept.capturedAtMs;
+      }
+    } else {
+      write(MQ_TP, encodeTouchpoint({ clickIds, capturedAtMs: input.nowMs }));
+      out.capturedAtMs = input.nowMs;
+    }
     const fbclid = clickIds.fbclid;
     if (fbclid !== undefined && isCookieValue(fbclid) && parsed !== undefined) {
       const stored = cookies[FBC];
