@@ -1,0 +1,178 @@
+// The server's half of touchpoint capture: on the landing request, read the click ids and UTM parameters, and answer
+// the first-party cookies that keep them. A cookie the site's own server sets outlives one a script sets in Safari.
+import {
+  type ClickIds,
+  encodeTouchpoint,
+  FBC,
+  FBC_MAX_AGE,
+  type Landing,
+  landingFromUrl,
+  MQ_AID,
+  MQ_AID_MAX_AGE,
+  MQ_TP,
+  MQ_TP_MAX_AGE,
+  parseCookies,
+  serializeCookie,
+} from '../touchpoint.js';
+
+export type { ClickIds, Landing };
+
+/** The request the helper reads: its absolute URL and its headers. A Web `Request` fits. */
+export interface TouchpointRequest {
+  url: string;
+  headers: { get(name: string): string | null | undefined };
+}
+
+export interface TouchpointOptions {
+  /** The visitor's choice for ad storage. Cookies are written only when `granted`, or in an opt-out jurisdiction. */
+  consent?: { adStorage?: 'granted' | 'denied' | 'unset' };
+  /** `opt-out` (for example most US states): cookies are written without a consent choice. Default `opt-in`. */
+  jurisdiction?: 'opt-in' | 'opt-out';
+  /** The registrable domain (`example.com`) to share the cookies across subdomains. Default: host-only cookies. */
+  domain?: string;
+  /** Also queue the touchpoint as a `page.viewed` for the visitor. Only when cookies may be written. */
+  send?: boolean;
+}
+
+export interface TouchpointResult {
+  /** The visitor's `mq_aid`, kept or new. Absent when cookies may not be written. */
+  anonymousId?: string;
+  /** The click ids of the request URL. Reading the URL stores nothing, so they are returned without consent too. */
+  clickIds?: ClickIds;
+  /** The UTM parameters of the request URL (and its click ids), under `context.campaign`'s names. */
+  campaign?: Landing;
+  /** The `Set-Cookie` header values to send with the response, one header each. Empty when nothing is written. */
+  setCookies: string[];
+}
+
+export interface TouchpointInput {
+  url: string;
+  cookieHeader: string | null;
+  adStorage?: 'granted' | 'denied' | 'unset' | undefined;
+  jurisdiction?: 'opt-in' | 'opt-out' | undefined;
+  domain?: string | undefined;
+  nowMs: number;
+  newAnonymousId: () => string;
+}
+
+export interface CookieWrite {
+  name: string;
+  value: string;
+  domain?: string;
+}
+
+export interface TouchpointCookies {
+  anonymousId?: string;
+  campaign?: Landing;
+  clickIds?: ClickIds;
+  writes: CookieWrite[];
+  setCookies: string[];
+  /** The request URL when it is absolute http(s). */
+  parsed?: ParsedUrl;
+}
+
+/** The parts of a parsed URL the helper reads. This source loads no DOM or Node types, so `URL` is reached this way. */
+export interface ParsedUrl {
+  href: string;
+  origin: string;
+  protocol: string;
+  hostname: string;
+  pathname: string;
+}
+
+const UrlCtor = (globalThis as unknown as { URL?: new (url: string) => ParsedUrl }).URL;
+
+const MAX_AID = 64;
+/** RFC 6265 cookie-octets: no control character, space, `"`, `,`, `;` or `\`, so a value cannot add an attribute. */
+const COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/;
+const HOSTNAME = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/;
+
+const MAX_AGE: Record<string, number> = {
+  [MQ_AID]: MQ_AID_MAX_AGE,
+  [MQ_TP]: MQ_TP_MAX_AGE,
+  [FBC]: FBC_MAX_AGE,
+};
+
+function validId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= MAX_AID && COOKIE_VALUE.test(value);
+}
+
+/** The request URL when it is absolute http(s), else nothing: a path alone carries no host to count `_fbc` from. */
+export function absoluteUrl(url: unknown): ParsedUrl | undefined {
+  if (typeof url !== 'string' || UrlCtor === undefined) return undefined;
+  try {
+    const parsed = new UrlCtor(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The cookie domain without a leading dot, lower case; a value that is not a host name is ignored. */
+function cookieDomain(domain: unknown): string | undefined {
+  if (typeof domain !== 'string') return undefined;
+  const d = domain.replace(/^\./, '').toLowerCase();
+  return HOSTNAME.test(d) ? d : undefined;
+}
+
+/** Meta's subdomain index: the labels of the cookie's domain minus one (`example.com` 1, `www.example.com` 2). */
+function subdomainIndex(host: string): number {
+  return Math.max(0, host.split('.').length - 1);
+}
+
+/**
+ * What the landing request carries and the cookies to answer with. Writes nothing unless ad storage is granted or the
+ * jurisdiction is opt-out. Order of writes: `mq_aid`, `mq_tp`, `_fbc`.
+ */
+export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
+  const parsed = absoluteUrl(input.url);
+  const landing = parsed === undefined ? undefined : landingFromUrl(parsed.href);
+  const clickIds = landing?.clickIds;
+  const out: TouchpointCookies = {
+    ...(landing === undefined ? {} : { campaign: landing }),
+    ...(clickIds === undefined ? {} : { clickIds }),
+    ...(parsed === undefined ? {} : { parsed }),
+    writes: [],
+    setCookies: [],
+  };
+  if (input.adStorage !== 'granted' && input.jurisdiction !== 'opt-out') return out;
+
+  const domain = cookieDomain(input.domain);
+  const write = (name: string, value: string) =>
+    out.writes.push({ name, value, ...(domain === undefined ? {} : { domain }) });
+  const cookies = parseCookies(input.cookieHeader);
+
+  const kept = cookies[MQ_AID];
+  if (validId(kept)) {
+    out.anonymousId = kept;
+  } else {
+    const fresh = input.newAnonymousId();
+    if (validId(fresh)) {
+      out.anonymousId = fresh;
+      write(MQ_AID, fresh);
+    }
+  }
+
+  // `mq_tp` always takes the latest click ids, so an old or foreign value is replaced
+  if (clickIds !== undefined) {
+    write(MQ_TP, encodeTouchpoint({ clickIds, capturedAtMs: input.nowMs }));
+    const fbclid = clickIds.fbclid;
+    if (fbclid !== undefined && COOKIE_VALUE.test(fbclid) && parsed !== undefined) {
+      const stored = cookies[FBC];
+      const storedClick = stored?.split('.').slice(3).join('.');
+      if (storedClick !== fbclid) {
+        const host = domain ?? parsed.hostname.toLowerCase();
+        write(FBC, `fb.${subdomainIndex(host)}.${Math.floor(input.nowMs)}.${fbclid}`);
+      }
+    }
+  }
+
+  out.setCookies = out.writes.map((w) =>
+    serializeCookie(w.name, w.value, {
+      maxAgeSeconds: MAX_AGE[w.name] as number,
+      ...(w.domain === undefined ? {} : { domain: w.domain }),
+      secure: true,
+    }),
+  );
+  return out;
+}

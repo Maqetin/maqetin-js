@@ -258,6 +258,67 @@ await mq.shutdown();
 
 **Serverless.** A function can be frozen as soon as it returns, with events still queued. `await mq.flush()` before the handler returns; it also returns `{ flushed, dropped }`. A failing gateway can keep a batch retrying for up to `retryBudgetMs`, so give `flush({ timeoutMs })` a deadline below your function's timeout; what is still unsent then stays queued.
 
+### First-party cookie helper
+
+`mq.touchpoints.fromRequest(request, options)` runs on your server when a visitor lands. It reads the ad click ids (`gclid`, `fbclid`, `msclkid` and the others) and the UTM parameters of the request URL, reads the visitor's `mq_aid` cookie, and answers the `Set-Cookie` values that keep them on your own domain.
+
+Why on the server: Safari can cut a cookie written by a script to 24 hours on a tab opened from an ad, and deletes script-written storage after 7 days in which the visitor does not interact with the site. A first-party cookie set by your own server in a response is not capped. Set it there and the click id survives until the visitor signs up or buys, so the conversion can be traced to the ad.
+
+**Consent.** Nothing is written unless you pass `consent: { adStorage: 'granted' }` or `jurisdiction: 'opt-out'`. Without either, `setCookies` is empty, `anonymousId` is absent and nothing is sent. The click ids and campaign of the URL are still returned: reading the request URL stores nothing on the device. `jurisdiction: 'opt-out'` writes whatever `adStorage` says, so leave it off for a visitor who opted out.
+
+```ts
+const { anonymousId, clickIds, campaign, setCookies } = mq.touchpoints.fromRequest(request, {
+  consent: { adStorage: 'granted' }, // or jurisdiction: 'opt-out'
+  domain: 'example.com', // share the cookies across subdomains; default: this host only
+  send: true, // also queue the visit as a `page.viewed`
+});
+```
+
+- `request` is a Web `Request`, or any object with an absolute `url` and `headers.get(name)`. A URL that is not absolute `http(s)` is read as having no click ids.
+- `send: true` queues a `page.viewed` for `anonymousId`: the page's `url`, `path` and `referrer` without query or fragment, the `User-Agent`, and the campaign with its click ids. It is sent with the rest of the queue, so `flush()` in a serverless handler as usual. The web client also sends a `page.viewed` when it starts (`autoPageViews`, default true), so a page that runs both records the landing twice: use `send: true` only where the web SDK does not run, or turn one off.
+- It never throws: a request it cannot read answers `{ setCookies: [] }`.
+
+| Cookie | Value | Lifetime | Attributes | Written when |
+|---|---|---|---|---|
+| `mq_aid` | The visitor's anonymous id | 395 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | It is absent or not valid |
+| `mq_tp` | The latest click ids and when they were captured, `gclid=…&t=<ms>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries a click id |
+| `_fbc` | Meta's click cookie, `fb.<subdomain index>.<time ms>.<fbclid>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries an `fbclid` and `_fbc` is absent or holds another one |
+
+None is `HttpOnly`: the web SDK reads them.
+
+**Next.js middleware.** Run it on page navigations only, not on assets or API routes:
+
+```ts
+// middleware.ts
+import { NextResponse, type NextRequest } from 'next/server';
+import { MaqetinServer } from '@maqetin/sdk-js/server';
+
+const mq = new MaqetinServer({ secretKey: process.env.MAQETIN_SECRET_KEY! });
+
+export function middleware(request: NextRequest) {
+  const adStorage = request.cookies.get('consent_ads')?.value === 'yes' ? 'granted' : 'denied';
+  const { setCookies } = mq.touchpoints.fromRequest(request, { consent: { adStorage } });
+  const response = NextResponse.next();
+  for (const value of setCookies) response.headers.append('Set-Cookie', value);
+  return response;
+}
+
+export const config = { matcher: ['/((?!api|_next|.*\\..*).*)'] };
+```
+
+**Node and Express.** `req.url` is a path, so build the absolute URL first:
+
+```ts
+app.get(['/', '/pricing', '/landing/*'], (req, res, next) => {
+  const { setCookies } = mq.touchpoints.fromRequest(
+    { url: `${req.protocol}://${req.get('host')}${req.originalUrl}`, headers: { get: (name) => req.get(name) } },
+    { consent: { adStorage: hasAdConsent(req) ? 'granted' : 'denied' } },
+  );
+  for (const value of setCookies) res.append('Set-Cookie', value);
+  next();
+});
+```
+
 ## Server: messages out
 
 ```ts
