@@ -179,8 +179,18 @@ export interface CookieAttributes {
   secure: boolean;
 }
 
+/** RFC 6265 cookie-octets: no control character, space, `"`, `,`, `;` or `\\`, so a value cannot add an attribute. */
+const COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/;
+
+export function isCookieValue(value: string): boolean {
+  return COOKIE_VALUE.test(value);
+}
+
 /** A cookie as `Set-Cookie` (or `document.cookie`) takes it: `SameSite=Lax`, path `/`, never `HttpOnly` (the web SDK reads it). */
 export function serializeCookie(name: string, value: string, attrs: CookieAttributes): string {
+  // a decoded click id or a stored id could hold `;` and add an attribute: refused, never written
+  if (value !== '' && !isCookieValue(value))
+    throw new Error(`maqetin-js: not a cookie value for ${name}`);
   let out = `${name}=${value}; Max-Age=${Math.floor(attrs.maxAgeSeconds)}; Path=/`;
   if (attrs.domain !== undefined) out += `; Domain=${attrs.domain}`;
   out += '; SameSite=Lax';

@@ -5,6 +5,7 @@ import {
   encodeTouchpoint,
   FBC,
   FBC_MAX_AGE,
+  isCookieValue,
   type Landing,
   landingFromUrl,
   MQ_AID,
@@ -83,8 +84,6 @@ export interface ParsedUrl {
 const UrlCtor = (globalThis as unknown as { URL?: new (url: string) => ParsedUrl }).URL;
 
 const MAX_AID = 64;
-/** RFC 6265 cookie-octets: no control character, space, `"`, `,`, `;` or `\`, so a value cannot add an attribute. */
-const COOKIE_VALUE = /^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/;
 const HOSTNAME = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/;
 
 const MAX_AGE: Record<string, number> = {
@@ -94,7 +93,7 @@ const MAX_AGE: Record<string, number> = {
 };
 
 function validId(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= MAX_AID && COOKIE_VALUE.test(value);
+  return typeof value === 'string' && value.length <= MAX_AID && isCookieValue(value);
 }
 
 /** The request URL when it is absolute http(s), else nothing: a path alone carries no host to count `_fbc` from. */
@@ -160,7 +159,7 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
   if (clickIds !== undefined) {
     write(MQ_TP, encodeTouchpoint({ clickIds, capturedAtMs: input.nowMs }));
     const fbclid = clickIds.fbclid;
-    if (fbclid !== undefined && COOKIE_VALUE.test(fbclid) && parsed !== undefined) {
+    if (fbclid !== undefined && isCookieValue(fbclid) && parsed !== undefined) {
       const stored = cookies[FBC];
       const storedClick = stored?.split('.').slice(3).join('.');
       if (storedClick !== fbclid) {

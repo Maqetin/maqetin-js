@@ -1,5 +1,5 @@
 import { g } from './runtime.js';
-import { parseCookies, serializeCookie } from './touchpoint.js';
+import { isCookieValue, parseCookies, serializeCookie } from './touchpoint.js';
 
 /** The page's first-party cookies, through `document.cookie`. Never throws, though `document.cookie` may (a sandboxed frame). */
 export interface CookieJar {
@@ -36,7 +36,7 @@ export function documentCookies(domain: string | undefined): CookieJar | undefin
   return {
     get: (name) => read()?.[name],
     set(name, value, maxAgeSeconds) {
-      if (read() === undefined) return false;
+      if (!isCookieValue(value) || read() === undefined) return false;
       write(
         serializeCookie(name, value, {
           maxAgeSeconds,

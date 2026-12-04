@@ -94,4 +94,16 @@ describe('cookies', () => {
       serializeCookie('mq_aid', 'a1', { maxAgeSeconds: 10, domain: 'example.com', secure: true }),
     ).toBe('mq_aid=a1; Max-Age=10; Path=/; Domain=example.com; SameSite=Lax; Secure');
   });
+
+  it('refuses a value that would add an attribute', () => {
+    const decoded = landingFromUrl('https://a.example/?fbclid=a%3B%20Domain%3Devil')?.clickIds
+      ?.fbclid;
+    expect(decoded).toBe('a; Domain=evil');
+    expect(() =>
+      serializeCookie('_fbc', decoded as string, { maxAgeSeconds: 10, secure: true }),
+    ).toThrow();
+    expect(serializeCookie('mq_aid', '', { maxAgeSeconds: 0, secure: true })).toBe(
+      'mq_aid=; Max-Age=0; Path=/; SameSite=Lax; Secure',
+    );
+  });
 });
