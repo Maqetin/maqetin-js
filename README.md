@@ -176,7 +176,7 @@ Tell your users about these fields in your privacy notice. Set `disableAutoColle
 | `userAgent` | The browser's user-agent string |
 | `page.url`, `page.path`, `page.referrer` | The address of the page and of the page before it, **without the query string or the fragment** (they can hold tokens, reset links and email addresses) |
 | `page.title` | The page title as your page sets it. If your titles hold a name, so does this field |
-| `campaign` | The `utm_source`, `utm_medium`, `utm_campaign`, `utm_term` and `utm_content` of the address, only when it has them |
+| `campaign` | The `utm_source`, `utm_medium`, `utm_campaign`, `utm_term` and `utm_content` of the address. Sent once per page load, like the click ids: on the first `track` (or page view) while the address has them, never on an `identify`, and not again on a reload of a landing whose click ids were already sent. Each touchpoint Maqetin records comes from one such event, so a visitor who signs up on the landing page itself still makes one touchpoint |
 | `campaign.clickIds`, `campaign.capturedAt` | With `adStorage` consent: the ad click ids of the landing address (`gclid`, `fbclid`, `msclkid` and the others) and when they were captured. Sent once per touchpoint, on the first `track` (or page view) after it, never on an `identify`, and kept for 90 days at most |
 | `consent` | The consent snapshot: the five purposes, `gpc`, `childDirected`, and the text version `v` and time `ts` you gave |
 | `userAgentData` | With `adStorage` consent, where the browser has it: the browser `brands`, `mobile` and `platform` (low-entropy client hints only) |
