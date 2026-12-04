@@ -766,9 +766,12 @@ export class MaqetinClient {
    * landing page), and otherwise on the first track of each campaign value this page sees.
    */
   #campaignDue(utm: EventContext['campaign'], clickIdsDue: boolean): boolean {
-    if (clickIdsDue) return true;
-    if (utm === undefined) return false;
-    const key = JSON.stringify(utm);
+    const key = utm === undefined ? undefined : JSON.stringify(utm);
+    if (clickIdsDue) {
+      this.#campaignPending = key;
+      return true;
+    }
+    if (key === undefined) return false;
     if (this.#campaignsSent.has(key)) return false;
     if (this.#adCollecting && this.#touchpoint !== undefined) {
       const href = g.location?.href;

@@ -1073,6 +1073,34 @@ describe('touchpoints', () => {
     expect(dev.tracks('next')[0]?.context?.campaign).toBeUndefined();
   });
 
+  it('a campaign sent with the click ids is not sent again on a page without them', async () => {
+    const dev = new Device('https://brand.example/?gclid=G1');
+    const { c } = dev.client({
+      consent: { analytics: 'granted', adStorage: 'granted' },
+      autoPageViews: false,
+    });
+    c.identify('u_1');
+    dev.href = 'https://brand.example/p?utm_source=news';
+    c.track('a');
+    c.track('b');
+    await c.flush();
+    expect(dev.tracks('a')[0]?.context?.campaign).toMatchObject({
+      source: 'news',
+      clickIds: { gclid: 'G1' },
+    });
+    expect(dev.tracks('b')[0]?.context?.campaign).toBeUndefined();
+  });
+
+  it('a campaign sent with the click ids is not sent again after ad storage is withdrawn', async () => {
+    const dev = new Device('https://brand.example/?utm_source=ads&gclid=G1');
+    const { c } = dev.client({ consent: { analytics: 'granted', adStorage: 'granted' } });
+    c.setConsent({ adStorage: 'denied' });
+    c.track('next');
+    await c.flush();
+    expect(dev.tracks('page.viewed')[0]?.context?.campaign).toMatchObject({ source: 'ads' });
+    expect(dev.tracks('next')[0]?.context?.campaign).toBeUndefined();
+  });
+
   it('a refused track does not use up the campaign', async () => {
     const dev = new Device('https://brand.example/?utm_source=google');
     const { c } = dev.client({ consent: { analytics: 'granted' }, autoPageViews: false });
