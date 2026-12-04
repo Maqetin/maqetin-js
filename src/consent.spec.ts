@@ -1,0 +1,733 @@
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BatchWireSchema } from '../test/wire.js';
+import { type ClientOptions, type FetchResponseLike, MaqetinClient } from './index.js';
+import { encodeTouchpoint } from './touchpoint.js';
+
+const PUBLIC_KEY = 'mq_live_consentTESTkey0123456789abcdefghijklmnop';
+const NOW = new Date('2026-10-01T10:00:00.000Z');
+const DAY = 24 * 60 * 60 * 1_000;
+const LANDING = 'https://brand.example/landing?utm_source=ads&gclid=Cj0KCQ&fbclid=IwAR0';
+
+const ID_KEYS = [
+  'maqetin.anonymousId',
+  'maqetin.deviceId',
+  'maqetin.userId',
+  'maqetin.touchpoint',
+  'maqetin.touchpointSent',
+];
+const ID_COOKIES = ['mq_aid', 'mq_tp'];
+
+type Value = 'granted' | 'denied' | 'unset';
+type Item = Record<string, unknown> & {
+  type?: string;
+  event?: string;
+  userId?: string;
+  anonymousId?: string;
+  action?: string;
+  context?: {
+    consent?: Record<string, unknown>;
+    campaign?: { clickIds?: Record<string, string>; capturedAt?: string };
+    userAgentData?: Record<string, unknown>;
+  };
+};
+
+interface State {
+  name: string;
+  consentMode: 'required' | 'optOut';
+  analytics: Value;
+  adStorage: Value;
+  childDirected: boolean;
+  expect: Record<string, boolean>;
+}
+
+interface Transition {
+  name: string;
+  consentMode: 'required' | 'optOut';
+  from: { analytics: Value };
+  do: string;
+  to?: { analytics: Value };
+  expect: Record<string, boolean>;
+}
+
+const machine = JSON.parse(
+  readFileSync(new URL('../conformance/consent-state-machine.json', import.meta.url), 'utf8'),
+) as { states: State[]; transitions: Transition[] };
+
+/**
+ * A browser for one test: `localStorage` and `document.cookie` that log every read and write, a page URL, `navigator`
+ * and a gateway that checks every batch against the wire schema. A second client on the same Device is a page reload.
+ */
+class Device {
+  readonly ls = new Map<string, string>();
+  readonly lsLog: Array<{ op: 'get' | 'set' | 'remove'; key: string }> = [];
+  readonly cookies = new Map<string, string>();
+  readonly cookieLog: Array<{ op: 'read' } | { op: 'write'; cookie: string }> = [];
+  readonly sent: Item[] = [];
+  readonly invalid: unknown[] = [];
+  hrefReads = 0;
+  lsBlocked = false;
+  cookiesBlocked = false;
+
+  constructor(
+    public href = LANDING,
+    public navigator: Record<string, unknown> = {
+      userAgent: 'Mozilla/5.0 test',
+      language: 'en-GB',
+    },
+  ) {}
+
+  install(): void {
+    const dev = this;
+    const blockedLs = () => {
+      throw new Error('SecurityError');
+    };
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('addEventListener', () => undefined);
+    vi.stubGlobal('navigator', this.navigator);
+    vi.stubGlobal('location', {
+      get href() {
+        dev.hrefReads += 1;
+        return dev.href;
+      },
+    });
+    vi.stubGlobal(
+      'localStorage',
+      this.lsBlocked
+        ? { getItem: blockedLs, setItem: blockedLs, removeItem: blockedLs }
+        : {
+            getItem: (key: string) => {
+              dev.lsLog.push({ op: 'get', key });
+              return dev.ls.get(key) ?? null;
+            },
+            setItem: (key: string, value: string) => {
+              dev.lsLog.push({ op: 'set', key });
+              dev.ls.set(key, value);
+            },
+            removeItem: (key: string) => {
+              dev.lsLog.push({ op: 'remove', key });
+              dev.ls.delete(key);
+            },
+          },
+    );
+    vi.stubGlobal('document', {
+      title: 'Landing',
+      referrer: '',
+      visibilityState: 'visible',
+      addEventListener: () => undefined,
+      get cookie() {
+        dev.cookieLog.push({ op: 'read' });
+        return [...dev.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+      },
+      set cookie(cookie: string) {
+        dev.cookieLog.push({ op: 'write', cookie });
+        if (dev.cookiesBlocked) return;
+        const [pair = '', ...attrs] = cookie.split(';').map((p) => p.trim());
+        const at = pair.indexOf('=');
+        const maxAge = attrs.find((a) => a.startsWith('Max-Age='));
+        if (maxAge !== undefined && Number(maxAge.slice(8)) <= 0)
+          dev.cookies.delete(pair.slice(0, at));
+        else dev.cookies.set(pair.slice(0, at), pair.slice(at + 1));
+      },
+    });
+  }
+
+  client(opts: Partial<ClientOptions> = {}) {
+    this.install();
+    const onError = vi.fn();
+    const fetch = vi.fn(async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { batch: Item[] };
+      if (!BatchWireSchema.safeParse(body).success) this.invalid.push(body);
+      this.sent.push(...body.batch);
+      return { status: 202, headers: { get: () => null } } as FetchResponseLike;
+    });
+    const c = new MaqetinClient({
+      publicKey: PUBLIC_KEY,
+      endpoint: 'https://ingest.example.test',
+      fetch,
+      onError,
+      random: () => 1,
+      flushIntervalMs: 10_000,
+      ...opts,
+    });
+    return { c, onError, fetch };
+  }
+
+  /** The consent record the host stored on an earlier visit. */
+  storeConsent(analytics: Value, adStorage: Value = 'unset'): void {
+    this.ls.set('maqetin.consent', JSON.stringify({ analytics, adStorage }));
+  }
+
+  idWrites(): string[] {
+    return [
+      ...this.lsLog.filter((e) => e.op === 'set' && ID_KEYS.includes(e.key)).map((e) => e.key),
+      ...this.cookieLog
+        .filter((e) => e.op === 'write')
+        .map((e) => (e as { cookie: string }).cookie)
+        .filter((c) => ID_COOKIES.some((n) => c.startsWith(`${n}=`)) && !/Max-Age=0\b/.test(c)),
+    ];
+  }
+
+  idReads(): number {
+    return (
+      this.lsLog.filter((e) => e.op === 'get' && ID_KEYS.includes(e.key)).length +
+      this.cookieLog.filter((e) => e.op === 'read').length
+    );
+  }
+
+  storedIds(): string[] {
+    return [
+      ...ID_KEYS.filter((k) => this.ls.has(k)),
+      ...ID_COOKIES.filter((k) => this.cookies.has(k)),
+    ];
+  }
+
+  tracks(event?: string): Item[] {
+    return this.sent.filter(
+      (i) => i.type === 'track' && (event === undefined || i.event === event),
+    );
+  }
+
+  withClickIds(): Item[] {
+    return this.sent.filter((i) => i.context?.campaign?.clickIds !== undefined);
+  }
+}
+
+beforeEach(() => vi.useFakeTimers({ now: NOW }));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function consentErrors(onError: ReturnType<typeof vi.fn>) {
+  return onError.mock.calls.map((c) => c[0]).filter((e) => e.kind === 'consent');
+}
+
+describe('every state of conformance/consent-state-machine.json', () => {
+  it.each(machine.states.map((s) => [s.name, s] as const))('%s', async (_name, state) => {
+    const dev = new Device();
+    dev.storeConsent(state.analytics, state.adStorage);
+    const { c, onError, fetch } = dev.client({
+      consentMode: state.consentMode,
+      childDirected: state.childDirected,
+    });
+    const queued = c.track('state.checked');
+    await c.flush();
+
+    const checks: Record<string, (want: boolean) => void> = {
+      stores_identifier: (want) => {
+        if (want) {
+          expect(dev.ls.get('maqetin.anonymousId')).toEqual(expect.any(String));
+          expect(dev.cookies.get('mq_aid')).toBe(dev.ls.get('maqetin.anonymousId'));
+        } else {
+          expect(dev.idWrites()).toEqual([]);
+          expect(dev.idReads()).toBe(0);
+          expect(dev.storedIds()).toEqual([]);
+        }
+      },
+      reads_click_ids: (want) => {
+        if (want) {
+          expect(dev.withClickIds()).toHaveLength(1);
+          expect(dev.withClickIds()[0]?.context?.campaign?.clickIds).toEqual({
+            gclid: 'Cj0KCQ',
+            fbclid: 'IwAR0',
+          });
+        } else {
+          expect(dev.withClickIds()).toEqual([]);
+          expect(dev.ls.has('maqetin.touchpoint')).toBe(false);
+          expect(dev.cookies.has('mq_tp')).toBe(false);
+        }
+      },
+      queues_event: (want) => {
+        expect(queued).toBe(want);
+        if (!want) {
+          expect(consentErrors(onError)).toEqual([expect.objectContaining({ dropped: 1 })]);
+          expect(dev.hrefReads).toBe(0);
+        }
+      },
+      sends_event: (want) => {
+        if (want) expect(dev.tracks('state.checked')).toHaveLength(1);
+        else expect(fetch).not.toHaveBeenCalled();
+      },
+      may_store_consent_record: (want) => {
+        expect(want).toBe(true);
+        const before = dev.storedIds();
+        expect(c.setConsent({ v: 2 })).toBe(true);
+        expect(JSON.parse(dev.ls.get('maqetin.consent') ?? '{}')).toMatchObject({
+          analytics: state.analytics,
+          v: 2,
+        });
+        expect(dev.storedIds()).toEqual(before);
+      },
+      // The SDK fetches no config yet: the only request it makes is a batch, checked by sends_event.
+      may_fetch_config: (want) => expect(want).toBe(true),
+      sends_identifier: (want) => {
+        expect(want).toBe(false);
+        expect(fetch).not.toHaveBeenCalled();
+        expect(dev.storedIds()).toEqual([]);
+      },
+    };
+    for (const [key, want] of Object.entries(state.expect)) {
+      const check = checks[key];
+      if (check === undefined) throw new Error(`no check for expect key ${key}`);
+      check(want);
+    }
+    expect(dev.invalid).toEqual([]);
+  });
+});
+
+describe('every transition of conformance/consent-state-machine.json', () => {
+  const actions: Record<string, (c: MaqetinClient) => void> = {
+    "setConsent({ analytics: 'denied' })": (c) => c.setConsent({ analytics: 'denied' }),
+    'optOut()': (c) => c.optOut(),
+    'optIn()': (c) => c.optIn(),
+    'wipeLocalData()': (c) => c.wipeLocalData(),
+    'reset()': (c) => c.reset(),
+  };
+
+  it.each(machine.transitions.map((t) => [t.name, t] as const))('%s', async (_name, t) => {
+    const action = actions[t.do];
+    if (action === undefined) throw new Error(`no action for ${t.do}`);
+    const dev = new Device();
+    dev.storeConsent(t.from.analytics, 'granted');
+    const { c, onError } = dev.client({ consentMode: t.consentMode });
+    const collecting = c.identify('u_1');
+    c.track('before');
+    const before = { anonymousId: dev.ls.get('maqetin.anonymousId'), ids: dev.storedIds() };
+    action(c);
+    const afterQueued = c.track('after');
+    await vi.runAllTimersAsync();
+    await c.flush();
+
+    const checks: Record<string, (want: boolean) => void> = {
+      stops_collecting: (want) => {
+        expect(want).toBe(true);
+        expect(collecting).toBe(true);
+        expect(afterQueued).toBe(false);
+        expect(dev.tracks('after')).toEqual([]);
+      },
+      deletes_unsent_queue: (want) => {
+        expect(want).toBe(true);
+        expect(dev.tracks('before')).toEqual([]);
+        expect(dev.sent.filter((i) => i.type === 'identify')).toEqual([]);
+        expect(consentErrors(onError)).toContainEqual(expect.objectContaining({ dropped: 3 }));
+      },
+      deletes_stored_ids: (want) => {
+        expect(want).toBe(true);
+        expect(before.ids).toEqual(expect.arrayContaining(['maqetin.anonymousId', 'mq_aid']));
+        expect(dev.storedIds()).toEqual([]);
+      },
+      deletes_consent_record: (want) => {
+        expect(want).toBe(true);
+        expect(dev.ls.has('maqetin.consent')).toBe(false);
+      },
+      starts_collecting: (want) => {
+        expect(want).toBe(true);
+        expect(collecting).toBe(false);
+        expect(afterQueued).toBe(true);
+        expect(dev.tracks('after')).toHaveLength(1);
+        // the view of the page the visitor is on goes when consent comes
+        expect(dev.tracks('page.viewed')).toHaveLength(1);
+        expect(dev.ls.get('maqetin.anonymousId')).toEqual(expect.any(String));
+      },
+      new_anonymous_id: (want) => {
+        expect(want).toBe(true);
+        const after = dev.tracks('after')[0];
+        expect(after?.anonymousId).toEqual(expect.any(String));
+        expect(after?.anonymousId).not.toBe(before.anonymousId);
+        expect(dev.ls.get('maqetin.anonymousId')).toBe(after?.anonymousId);
+        expect(dev.cookies.get('mq_aid')).toBe(after?.anonymousId);
+      },
+      forgets_user: (want) => {
+        expect(want).toBe(true);
+        expect(dev.tracks('after')[0]).not.toHaveProperty('userId');
+        expect(dev.ls.has('maqetin.userId')).toBe(false);
+      },
+      sends_detach: (want) => {
+        expect(want).toBe(true);
+        const detach = dev.sent.filter((i) => i.type === 'device');
+        expect(detach).toEqual([
+          expect.objectContaining({
+            action: 'detach',
+            platform: 'web',
+            userId: 'u_1',
+            anonymousId: before.anonymousId,
+            deviceId: dev.ls.get('maqetin.deviceId'),
+          }),
+        ]);
+      },
+    };
+    for (const [key, want] of Object.entries(t.expect)) {
+      const check = checks[key];
+      if (check === undefined) throw new Error(`no check for expect key ${key}`);
+      check(want);
+    }
+    if (t.to !== undefined) {
+      const record = JSON.parse(dev.ls.get('maqetin.consent') ?? '{}') as { analytics?: string };
+      expect(record.analytics).toBe(t.to.analytics);
+      for (const item of dev.tracks('after'))
+        expect(item.context?.consent?.analytics).toBe(t.to.analytics);
+    }
+    expect(dev.invalid).toEqual([]);
+  });
+});
+
+describe('consent', () => {
+  it('a grant after a withdrawal starts a new anonymous id', async () => {
+    const dev = new Device('https://brand.example/');
+    const { c } = dev.client({ consentMode: 'optOut' });
+    c.track('first');
+    await c.flush();
+    c.optOut();
+    c.optIn();
+    c.track('second');
+    await c.flush();
+    const [first, second] = [dev.tracks('first')[0], dev.tracks('second')[0]];
+    expect(second?.anonymousId).toEqual(expect.any(String));
+    expect(second?.anonymousId).not.toBe(first?.anonymousId);
+  });
+
+  it('a batch held for an identity token is never sent after a withdrawal, and is reported once as consent', async () => {
+    const dev = new Device('https://brand.example/');
+    const { c, onError, fetch } = dev.client({
+      consentMode: 'optOut',
+      autoPageViews: false,
+      onIdentityTokenExpiring: () => undefined,
+    });
+    c.identify('u_1');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetch).not.toHaveBeenCalled();
+    c.optOut();
+    await vi.runAllTimersAsync();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(onError.mock.calls.map((call) => call[0])).toEqual([
+      expect.objectContaining({ kind: 'consent', dropped: 1 }),
+    ]);
+  });
+
+  it('a withdrawal expires the cookies on the host and on cookieDomain', () => {
+    const dev = new Device('https://www.brand.example/?gclid=g1');
+    const { c } = dev.client({ consentMode: 'optOut', cookieDomain: 'brand.example' });
+    expect(dev.cookies.has('mq_aid')).toBe(true);
+    c.optOut();
+    const expired = dev.cookieLog
+      .filter((e) => e.op === 'write')
+      .map((e) => (e as { cookie: string }).cookie)
+      .filter((cookie) => /Max-Age=0\b/.test(cookie));
+    expect(expired).toEqual([
+      'mq_aid=; Max-Age=0; Path=/; SameSite=Lax; Secure',
+      'mq_aid=; Max-Age=0; Path=/; Domain=brand.example; SameSite=Lax; Secure',
+      'mq_tp=; Max-Age=0; Path=/; SameSite=Lax; Secure',
+      'mq_tp=; Max-Age=0; Path=/; Domain=brand.example; SameSite=Lax; Secure',
+    ]);
+  });
+
+  it('setChildDirected(true) is a withdrawal: nothing is kept and nothing goes', async () => {
+    const dev = new Device();
+    const { c, fetch } = dev.client({ consentMode: 'optOut' });
+    c.track('queued');
+    c.setChildDirected(true);
+    expect(c.track('child')).toBe(false);
+    await vi.runAllTimersAsync();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(dev.storedIds()).toEqual([]);
+  });
+
+  it('every event carries the consent snapshot, with the text version and when it was set', async () => {
+    const dev = new Device('https://brand.example/');
+    const { c } = dev.client({ autoPageViews: false });
+    c.setConsent({ analytics: 'granted', adUserData: 'denied', push: 'granted', v: 3 });
+    c.track('x');
+    await c.flush();
+    expect(dev.tracks('x')[0]?.context?.consent).toEqual({
+      analytics: 'granted',
+      adStorage: 'unset',
+      adUserData: 'denied',
+      adPersonalization: 'unset',
+      push: 'granted',
+      gpc: false,
+      childDirected: false,
+      v: 3,
+      ts: NOW.toISOString(),
+    });
+    expect(dev.invalid).toEqual([]);
+  });
+
+  it('the init consent option is merged over the stored record', async () => {
+    const dev = new Device('https://brand.example/');
+    dev.storeConsent('denied', 'granted');
+    const { c } = dev.client({ consent: { analytics: 'granted' }, autoPageViews: false });
+    c.track('x');
+    await c.flush();
+    expect(dev.tracks('x')[0]?.context?.consent).toMatchObject({
+      analytics: 'granted',
+      adStorage: 'granted',
+    });
+  });
+
+  it('refuses a consent value it does not know, and a bad consentMode', () => {
+    const dev = new Device('https://brand.example/');
+    const { c, onError } = dev.client();
+    expect(c.setConsent({ analytics: 'yes' as Value })).toBe(false);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ kind: 'invalid_call' }));
+    expect(() => dev.client({ consentMode: 'off' as 'optOut' })).toThrow(/consentMode/);
+    expect(() => dev.client({ consent: { v: -1 } })).toThrow(/consent\.v/);
+  });
+
+  it('disableAutoCollection still sends the snapshot, and reads no URL', async () => {
+    const dev = new Device();
+    const { c } = dev.client({
+      consentMode: 'optOut',
+      disableAutoCollection: true,
+      autoPageViews: false,
+    });
+    c.track('x');
+    await c.flush();
+    expect(Object.keys(dev.tracks('x')[0]?.context ?? {})).toEqual(['consent']);
+    expect(dev.ls.has('maqetin.touchpoint')).toBe(false);
+  });
+});
+
+describe('Global Privacy Control', () => {
+  it('is reported in the snapshot, and does not stop collection', async () => {
+    const dev = new Device('https://brand.example/', { globalPrivacyControl: true });
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    expect(c.track('x')).toBe(true);
+    await c.flush();
+    expect(dev.tracks('x')[0]?.context?.consent?.gpc).toBe(true);
+  });
+
+  it('is false when the browser has none', async () => {
+    const dev = new Device('https://brand.example/', {});
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    c.track('x');
+    await c.flush();
+    expect(dev.tracks('x')[0]?.context?.consent?.gpc).toBe(false);
+  });
+});
+
+describe('userAgentData', () => {
+  const uaData = {
+    brands: Array.from({ length: 12 }, (_, i) => ({
+      brand: `B${i}${'b'.repeat(120)}`,
+      version: `${i}${'9'.repeat(40)}`,
+    })),
+    mobile: false,
+    platform: `macOS${'x'.repeat(80)}`,
+    getHighEntropyValues: () => {
+      throw new Error('never called');
+    },
+  };
+
+  it('is sent, cut to the wire caps, with ad storage consent', async () => {
+    const dev = new Device('https://brand.example/', { userAgentData: uaData });
+    dev.storeConsent('granted', 'granted');
+    const { c } = dev.client({ autoPageViews: false });
+    c.track('x');
+    await c.flush();
+    const sent = dev.tracks('x')[0]?.context?.userAgentData as {
+      brands: Array<{ brand: string; version: string }>;
+      platform: string;
+      mobile: boolean;
+    };
+    expect(sent.brands).toHaveLength(10);
+    expect(sent.brands[0]?.brand).toHaveLength(100);
+    expect(sent.brands[0]?.version).toHaveLength(32);
+    expect(sent.platform).toHaveLength(64);
+    expect(sent.mobile).toBe(false);
+    expect(dev.invalid).toEqual([]);
+  });
+
+  it('is not sent without ad storage consent', async () => {
+    const dev = new Device('https://brand.example/', { userAgentData: uaData });
+    dev.storeConsent('granted', 'denied');
+    const { c } = dev.client({ autoPageViews: false });
+    c.track('x');
+    await c.flush();
+    expect(dev.tracks('x')[0]?.context).not.toHaveProperty('userAgentData');
+  });
+
+  it('a getter that throws costs nothing', async () => {
+    const nav = {};
+    Object.defineProperty(nav, 'userAgentData', {
+      get() {
+        throw new Error('blocked');
+      },
+    });
+    const dev = new Device('https://brand.example/', nav);
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    expect(c.track('x')).toBe(true);
+    await c.flush();
+    expect(dev.tracks('x')[0]?.context).not.toHaveProperty('userAgentData');
+  });
+});
+
+describe('where the anonymous id lives', () => {
+  async function anonymousIdOf(dev: Device): Promise<string | undefined> {
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    c.track('x');
+    await c.flush();
+    return dev.tracks('x').at(-1)?.anonymousId;
+  }
+
+  it('both work: localStorage and the mq_aid cookie, and a reload keeps it', async () => {
+    const dev = new Device('https://brand.example/');
+    const first = await anonymousIdOf(dev);
+    expect(dev.ls.get('maqetin.anonymousId')).toBe(first);
+    expect(dev.cookies.get('mq_aid')).toBe(first);
+    expect(await anonymousIdOf(dev)).toBe(first);
+  });
+
+  it('cookies blocked: in localStorage only, and a reload keeps it', async () => {
+    const dev = new Device('https://brand.example/');
+    dev.cookiesBlocked = true;
+    const first = await anonymousIdOf(dev);
+    expect(dev.ls.get('maqetin.anonymousId')).toBe(first);
+    expect(dev.cookies.size).toBe(0);
+    expect(await anonymousIdOf(dev)).toBe(first);
+  });
+
+  it('localStorage blocked: in the mq_aid cookie only, and a reload keeps it', async () => {
+    const dev = new Device('https://brand.example/');
+    dev.lsBlocked = true;
+    const first = await anonymousIdOf(dev);
+    expect(dev.ls.size).toBe(0);
+    expect(dev.cookies.get('mq_aid')).toBe(first);
+    expect(await anonymousIdOf(dev)).toBe(first);
+  });
+
+  it('both blocked: in memory only, and a reload starts a new one', async () => {
+    const dev = new Device('https://brand.example/');
+    dev.lsBlocked = true;
+    dev.cookiesBlocked = true;
+    const first = await anonymousIdOf(dev);
+    expect(first).toEqual(expect.any(String));
+    expect(dev.ls.size + dev.cookies.size).toBe(0);
+    const second = await anonymousIdOf(dev);
+    expect(second).toEqual(expect.any(String));
+    expect(second).not.toBe(first);
+  });
+
+  it('a server-set mq_aid wins over localStorage, which takes its value, and is never rewritten', async () => {
+    const dev = new Device('https://brand.example/');
+    dev.cookies.set('mq_aid', 'srv-aid-1');
+    dev.ls.set('maqetin.anonymousId', 'old-ls-id');
+    expect(await anonymousIdOf(dev)).toBe('srv-aid-1');
+    expect(dev.ls.get('maqetin.anonymousId')).toBe('srv-aid-1');
+    expect(dev.cookieLog.filter((e) => e.op === 'write')).toEqual([]);
+  });
+
+  it('a cookie value over 64 characters is not an id', async () => {
+    const dev = new Device('https://brand.example/');
+    dev.cookies.set('mq_aid', 'x'.repeat(65));
+    dev.ls.set('maqetin.anonymousId', 'ls-id');
+    expect(await anonymousIdOf(dev)).toBe('ls-id');
+    expect(dev.cookies.get('mq_aid')).toBe('ls-id');
+  });
+
+  it('a storage the host passes turns the cookie layer off', async () => {
+    const dev = new Device('https://brand.example/');
+    const { memoryStorage } = await import('./index.js');
+    const { c } = dev.client({ consentMode: 'optOut', storage: memoryStorage() });
+    c.track('x');
+    await c.flush();
+    expect(dev.cookieLog).toEqual([]);
+  });
+});
+
+describe('touchpoints', () => {
+  it('the click ids go on the first event only: not on the next one, nor after a reload', async () => {
+    const dev = new Device();
+    const { c } = dev.client({ consentMode: 'optOut' });
+    c.track('next');
+    await c.flush();
+    const [view] = dev.tracks('page.viewed');
+    expect(view?.context?.campaign).toEqual({
+      source: 'ads',
+      clickIds: { gclid: 'Cj0KCQ', fbclid: 'IwAR0' },
+      capturedAt: NOW.toISOString(),
+    });
+    expect(dev.tracks('next')[0]?.context?.campaign).toEqual({ source: 'ads' });
+    expect(dev.ls.get('maqetin.touchpoint')).toBe(`gclid=Cj0KCQ&fbclid=IwAR0&t=${NOW.getTime()}`);
+    expect(dev.cookies.get('mq_tp')).toBe(dev.ls.get('maqetin.touchpoint'));
+
+    vi.setSystemTime(NOW.getTime() + 60_000);
+    const reload = dev.client({ consentMode: 'optOut' });
+    reload.c.track('after-reload');
+    await reload.c.flush();
+    expect(dev.withClickIds()).toHaveLength(1);
+    expect(dev.invalid).toEqual([]);
+  });
+
+  it('new click ids are a new touchpoint, sent once', async () => {
+    const dev = new Device();
+    await dev.client({ consentMode: 'optOut' }).c.flush();
+    dev.href = 'https://brand.example/?msclkid=m1';
+    await dev.client({ consentMode: 'optOut' }).c.flush();
+    expect(dev.withClickIds().map((i) => i.context?.campaign?.clickIds)).toEqual([
+      { gclid: 'Cj0KCQ', fbclid: 'IwAR0' },
+      { msclkid: 'm1' },
+    ]);
+  });
+
+  it('the mq_tp cookie a server set is used on a page without click ids', async () => {
+    const dev = new Device('https://brand.example/pricing');
+    const captured = NOW.getTime() - DAY;
+    dev.cookies.set(
+      'mq_tp',
+      encodeTouchpoint({ clickIds: { gclid: 'srv' }, capturedAtMs: captured }),
+    );
+    const { c } = dev.client({ consentMode: 'optOut' });
+    await c.flush();
+    expect(dev.tracks('page.viewed')[0]?.context?.campaign).toEqual({
+      clickIds: { gclid: 'srv' },
+      capturedAt: new Date(captured).toISOString(),
+    });
+    // the server's cookie holds these click ids: it is not written over
+    expect(dev.cookieLog.filter((e) => e.op === 'write' && e.cookie.startsWith('mq_tp='))).toEqual(
+      [],
+    );
+  });
+
+  it('a touchpoint older than 90 days is ignored, and its stored copy deleted', async () => {
+    const dev = new Device('https://brand.example/pricing');
+    dev.ls.set(
+      'maqetin.touchpoint',
+      encodeTouchpoint({ clickIds: { gclid: 'old' }, capturedAtMs: NOW.getTime() - 91 * DAY }),
+    );
+    const { c } = dev.client({ consentMode: 'optOut' });
+    await c.flush();
+    expect(dev.withClickIds()).toEqual([]);
+    expect(dev.ls.has('maqetin.touchpoint')).toBe(false);
+  });
+
+  it('localStorage blocked: the click ids still go once on this page', async () => {
+    const dev = new Device();
+    dev.lsBlocked = true;
+    dev.cookiesBlocked = true;
+    const { c } = dev.client({ consentMode: 'optOut' });
+    c.track('next');
+    await c.flush();
+    expect(dev.withClickIds()).toHaveLength(1);
+  });
+
+  it('ad storage granted later captures the touchpoint then; denied deletes it', async () => {
+    const dev = new Device();
+    dev.storeConsent('granted');
+    const { c } = dev.client({ autoPageViews: false });
+    c.track('before');
+    c.setConsent({ adStorage: 'granted' });
+    c.track('granted');
+    await c.flush();
+    expect(dev.tracks('before')[0]?.context?.campaign).toEqual({ source: 'ads' });
+    expect(dev.tracks('granted')[0]?.context?.campaign?.clickIds).toEqual({
+      gclid: 'Cj0KCQ',
+      fbclid: 'IwAR0',
+    });
+    c.setConsent({ adStorage: 'denied' });
+    expect(dev.ls.has('maqetin.touchpoint')).toBe(false);
+    expect(dev.ls.has('maqetin.touchpointSent')).toBe(false);
+    expect(dev.cookies.has('mq_tp')).toBe(false);
+    expect(dev.cookies.has('mq_aid')).toBe(true);
+  });
+});

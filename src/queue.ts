@@ -154,16 +154,17 @@ export class EventQueue {
 
   /**
    * Refuses new calls and gives up everything not yet accepted: the queued calls and the batch in flight, reported once
-   * (kind `closed`). The batch in flight may still reach the gateway, but is not retried. Returns how many were given up.
+   * (kind `closed`) unless `report` is false. The batch in flight may still reach the gateway, but is not retried, and a
+   * batch held for an identity token is never sent. Returns how many were given up.
    */
-  abandon(): number {
+  abandon(report = true): number {
     this.#closed = true;
     clearTimer(this.#timer);
     this.#timer = undefined;
     const inFlight = this.#current !== undefined && !this.#abandoned ? this.#current.length : 0;
     this.#abandoned = this.#current !== undefined;
     const dropped = this.#items.splice(0).length + inFlight;
-    if (dropped > 0)
+    if (dropped > 0 && report)
       this.#o.onError({
         kind: 'closed',
         message:
@@ -255,8 +256,10 @@ export class EventQueue {
             return;
           }
           if (refusals > 1) await sleep(this.#backoff(refusals - 2));
+          if (this.#abandoned) return;
         }
         const outcome = await this.#hold(batch, result);
+        if (this.#abandoned) return;
         if ('drop' in outcome) {
           this.#o.onError({
             kind: 'identity',
@@ -322,6 +325,7 @@ export class EventQueue {
     let asks = 0;
     try {
       for (;;) {
+        if (this.#abandoned) return { drop: 'it was abandoned' };
         const woken = this.#o.woken();
         const decision = this.#o.decide(userId, held);
         if (decision !== 'wait') return decision;

@@ -41,6 +41,7 @@ function client(opts: Partial<ClientOptions> = {}, statuses: Answer[] = []) {
   const f = fakeFetch(statuses);
   const onError = vi.fn();
   const c = new MaqetinClient({
+    consentMode: 'optOut',
     publicKey: PUBLIC_KEY,
     endpoint: 'https://ingest.example.test',
     fetch: f.fetch,
@@ -73,6 +74,7 @@ describe('the public key', () => {
     let message = '';
     try {
       new MaqetinClient({
+        consentMode: 'optOut',
         publicKey,
         endpoint: 'https://ingest.example.test',
         fetch: f.fetch,
@@ -100,6 +102,7 @@ describe('the public key', () => {
       expect(
         () =>
           new MaqetinClient({
+            consentMode: 'optOut',
             publicKey,
             endpoint: 'https://ingest.example.test',
             fetch: fakeFetch().fetch,
@@ -238,6 +241,7 @@ describe('retry (5xx, 429 and network errors; never another 4xx)', () => {
         : { status: 202, headers: { get: () => null } };
     });
     const c = new MaqetinClient({
+      consentMode: 'optOut',
       publicKey: PUBLIC_KEY,
       endpoint: 'https://ingest.example.test',
       fetch: f.fetch,
@@ -612,6 +616,7 @@ describe('why a batch was dropped', () => {
     };
     const onError = vi.fn();
     const c = new MaqetinClient({
+      consentMode: 'optOut',
       publicKey: PUBLIC_KEY,
       endpoint: 'https://ingest.example.test',
       fetch: async () => hung,
@@ -744,11 +749,11 @@ describe('auto-collected context', () => {
     });
   });
 
-  it('disableAutoCollection sends none', async () => {
+  it('disableAutoCollection sends none: context holds the consent snapshot only', async () => {
     const { c, sent } = client({ disableAutoCollection: true });
     c.identify('u_1');
     await c.flush();
-    expect(sent[0]?.body.batch[0]).not.toHaveProperty('context');
+    expect(Object.keys(sent[0]?.body.batch[0]?.context ?? {})).toEqual(['consent']);
   });
 });
 
@@ -774,6 +779,7 @@ describe('REVIEW G2 F8/F9', () => {
       return { status: 202, headers: { get: () => null } };
     });
     const c = new MaqetinClient({
+      consentMode: 'optOut',
       publicKey: PUBLIC_KEY,
       endpoint: 'https://ingest.example.test',
       fetch,
@@ -831,6 +837,7 @@ describe('REVIEW G2 F8/F9', () => {
         : { status: 202, headers: { get: () => null } };
     });
     const c = new MaqetinClient({
+      consentMode: 'optOut',
       publicKey: PUBLIC_KEY,
       endpoint: 'https://ingest.example.test',
       fetch: f.fetch,
@@ -978,6 +985,7 @@ describe('a request that never answers', () => {
     });
     const onError = vi.fn();
     const c = new MaqetinClient({
+      consentMode: 'optOut',
       publicKey: PUBLIC_KEY,
       endpoint: 'https://ingest.example.test',
       fetch: f.fetch,
@@ -1164,6 +1172,7 @@ describe('page views', () => {
   function webPageClient(opts: Partial<ClientOptions> = {}) {
     const f = fakeFetch();
     const c = new MaqetinClient({
+      consentMode: 'optOut',
       publicKey: PUBLIC_KEY,
       endpoint: 'https://ingest.example.test',
       fetch: f.fetch,
