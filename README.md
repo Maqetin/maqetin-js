@@ -58,6 +58,24 @@ The client refuses a secret key. Calls are batched to `https://in.maqetin.com/v1
 
 The client starts in `consentMode: 'required'`: until `analytics` is granted it stores no id, reads no cookie and no query string, and queues and sends nothing. It reads one thing before consent: its own consent record (`maqetin.consent`). In `consentMode: 'optOut'` it collects until `analytics` is denied; use it only where the law allows.
 
+**Where consent comes from.** Maqetin shows no consent banner. Your consent tool (the banner or consent platform your site already runs) asks the visitor, and your page passes the answer to the SDK in one of three ways:
+
+1. From the tool's change callback, whenever the visitor answers or changes their mind: `setConsent`, below.
+2. At start, when the page already knows the answer: the `consent` option.
+3. On later visits, from the SDK's own record: after the first answer the SDK keeps it in `maqetin.consent`, so the next page load collects without waiting for the tool.
+
+```ts
+// onConsentChange and choice stand for your consent tool's own callback and answer
+onConsentChange((choice) => {
+  mq.setConsent({
+    analytics: choice.analytics ? 'granted' : 'denied',
+    adStorage: choice.advertising ? 'granted' : 'denied',
+  });
+});
+```
+
+If you forget this wiring, the client sends nothing. It reports each call it refuses to `onError` with kind `consent`, or with one console warning when you pass no `onError`.
+
 ```ts
 const mq = new MaqetinClient({
   publicKey: 'mq_live_…',
