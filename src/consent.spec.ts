@@ -58,6 +58,8 @@ const machine = JSON.parse(
  * A browser for one test: `localStorage` and `document.cookie` that log every read and write, a page URL, `navigator`
  * and a gateway that checks every batch against the wire schema. A second client on the same Device is a page reload.
  */
+const devices: Device[] = [];
+
 class Device {
   readonly ls = new Map<string, string>();
   readonly lsLog: Array<{ op: 'get' | 'set' | 'remove'; key: string }> = [];
@@ -75,7 +77,9 @@ class Device {
       userAgent: 'Mozilla/5.0 test',
       language: 'en-GB',
     },
-  ) {}
+  ) {
+    devices.push(this);
+  }
 
   install(): void {
     const dev = this;
@@ -197,6 +201,8 @@ beforeEach(() => vi.useFakeTimers({ now: NOW }));
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  // every batch any client sent is one the gateway accepts
+  for (const dev of devices.splice(0)) expect(dev.invalid).toEqual([]);
 });
 
 function consentErrors(onError: ReturnType<typeof vi.fn>) {
@@ -431,6 +437,50 @@ describe('consent', () => {
     await vi.runAllTimersAsync();
     expect(fetch).not.toHaveBeenCalled();
     expect(dev.storedIds()).toEqual([]);
+  });
+
+  it.each([
+    ['the consent tool now says denied', { consent: { analytics: 'denied' as const } }],
+    ['the visitor is now child-directed', { childDirected: true }],
+  ])('a start without the consent the last visit had deletes its ids: %s', async (_name, opts) => {
+    const dev = new Device();
+    const first = dev.client({ autoPageViews: false });
+    first.c.setConsent({ analytics: 'granted', adStorage: 'granted' });
+    first.c.track('first');
+    await first.c.flush();
+    expect(dev.storedIds()).toEqual(
+      expect.arrayContaining(['maqetin.anonymousId', 'mq_aid', 'mq_tp']),
+    );
+    const reads = dev.cookieLog.filter((e) => e.op === 'read').length;
+
+    const second = dev.client({ autoPageViews: false, ...opts });
+    expect(second.c.track('second')).toBe(false);
+    expect(dev.storedIds()).toEqual([]);
+    expect(dev.cookieLog.filter((e) => e.op === 'read')).toHaveLength(reads);
+
+    // a third load with no option keeps to the last answer it was given
+    const third = dev.client({ autoPageViews: false });
+    third.c.track('third');
+    await third.c.flush();
+    const firstId = dev.tracks('first')[0]?.anonymousId;
+    if ('consent' in opts) expect(dev.tracks('third')).toEqual([]);
+    else expect(dev.tracks('third')[0]?.anonymousId).not.toBe(firstId);
+  });
+
+  it('wipeLocalData in optOut mode deletes everything, then collects again under a new id', async () => {
+    const dev = new Device('https://brand.example/');
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    c.setConsent({ v: 1 });
+    c.track('before');
+    await c.flush();
+    const before = dev.tracks('before')[0]?.anonymousId;
+    c.wipeLocalData();
+    expect(dev.ls.has('maqetin.consent')).toBe(false);
+    expect(dev.ls.get('maqetin.anonymousId')).not.toBe(before);
+    c.track('after');
+    await c.flush();
+    expect(dev.tracks('after')[0]?.anonymousId).not.toBe(before);
+    expect(dev.tracks('after')[0]?.context?.consent).not.toHaveProperty('v');
   });
 
   it('every event carries the consent snapshot, with the text version and when it was set', async () => {
@@ -699,6 +749,24 @@ describe('touchpoints', () => {
     await c.flush();
     expect(dev.withClickIds()).toEqual([]);
     expect(dev.ls.has('maqetin.touchpoint')).toBe(false);
+  });
+
+  it('a capture time far in the future is garbage, not a touchpoint', async () => {
+    const dev = new Device('https://brand.example/pricing');
+    dev.cookies.set('mq_tp', 'gclid=x&t=999999999999999');
+    const { c } = dev.client({ consentMode: 'optOut' });
+    await c.flush();
+    expect(dev.tracks('page.viewed')).toHaveLength(1);
+    expect(dev.withClickIds()).toEqual([]);
+  });
+
+  it('the click ids wait for an event the queue takes', async () => {
+    const dev = new Device();
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    expect(c.track('refused', { n: 1n })).toBe(false);
+    c.track('taken');
+    await c.flush();
+    expect(dev.withClickIds().map((i) => i.event)).toEqual(['taken']);
   });
 
   it('localStorage blocked: the click ids still go once on this page', async () => {

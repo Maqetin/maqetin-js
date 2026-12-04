@@ -44,7 +44,7 @@ Where the law lets you collect until the visitor objects, start with `consentMod
 > }
 > ```
 >
-> The SDK keeps the identified user in the browser's storage, so the user stays identified after a page load. It also keeps the anonymous id that the user's earlier visits are linked to. `reset()` forgets the user and starts a new anonymous id. On a web page it first sends a `detach` for this browser, so messages for the previous user stop reaching it. If your site does not call it, the next person who uses the same browser is tracked as the previous user: their events go on the previous user's profile, and can start journeys that email the previous user.
+> The SDK keeps the identified user in the browser's storage, so the user stays identified after a page load. It also keeps the anonymous id that the user's earlier visits are linked to. `reset()` forgets the user and starts a new anonymous id. On a web page it first sends a `detach` item for this browser that names the previous user. If your site does not call it, the next person who uses the same browser is tracked as the previous user: their events go on the previous user's profile, and can start journeys that email the previous user.
 
 The client refuses a secret key. Calls are batched to `https://in.maqetin.com/v1/batch` and retried on 5xx, 429 and network errors. Set `endpoint` to use another host, or to send through your own domain ([Send from your own domain](#send-from-your-own-domain)).
 
@@ -69,7 +69,7 @@ mq.optIn();  // setConsent({ analytics: 'granted' })
 mq.optOut(); // setConsent({ analytics: 'denied' })
 ```
 
-- **Purposes.** `analytics`, `adStorage`, `adUserData`, `adPersonalization` and `push`, each `granted`, `denied` or `unset`. A purpose you leave out keeps its value. `unset` counts as `denied` in `required` mode and as allowed in `optOut` mode. The SDK keeps the record in `maqetin.consent` and merges the `consent` option over it at start.
+- **Purposes.** `analytics`, `adStorage`, `adUserData`, `adPersonalization` and `push`, each `granted`, `denied` or `unset`. A purpose you leave out keeps its value. `unset` counts as `denied` in `required` mode and as allowed in `optOut` mode. The SDK keeps the record in `maqetin.consent` and merges the `consent` option over it at start; a start whose consent no longer allows what the last visit's did deletes the stored ids.
 - **What each one gates.** `analytics`: everything. `adStorage`: the click ids of the landing URL (`gclid`, `fbclid`, `msclkid` and the others) and `userAgentData`. The other three only travel in the snapshot, for the server to respect.
 - **Every event carries the snapshot** in `context.consent`: the five purposes, `gpc`, `childDirected`, `v` and `ts` (when `setConsent` was last called). It goes even with `disableAutoCollection: true`.
 - **A grant** reads the ids from the device (or makes new ones), and sends the view of the current page when page views are on.
@@ -78,7 +78,7 @@ mq.optOut(); // setConsent({ analytics: 'denied' })
 - **`childDirected: true`** (or `setChildDirected(true)`) for a child-directed site or audience: the SDK stores no id and sends nothing, whatever the consent. Every event must name a person, so there is nothing it could send. Pass it at every start: it is not stored.
 - **`wipeLocalData()`** deletes everything the SDK keeps on the device: the queued calls, the ids, the touchpoint, the cookies and the consent record. Consent is `unset` again.
 - **`reset()`** on a web page sends a `device` item with `action: 'detach'` for this browser, naming the previous user, before it forgets them.
-- **Global Privacy Control** is reported, not obeyed. The SDK reads `navigator.globalPrivacyControl` into `context.consent.gpc`. The signal covers sale, sharing and targeted advertising, not a site's own messaging analytics, so the SDK keeps collecting; the server uses `gpc` to stop forwarding to ad platforms.
+- **Global Privacy Control** is reported, not obeyed. The SDK reads `navigator.globalPrivacyControl` into `context.consent.gpc`. The signal covers sale, sharing and targeted advertising, not a site's own messaging analytics, so the SDK keeps collecting.
 
 ### When a batch is dropped
 
@@ -136,7 +136,7 @@ mq.setIdentityToken(newToken); // or give a new token yourself at any time
 
 ### Page views
 
-The client sends a page view (`page.viewed`) when it starts and when a single-page app moves to a new path (`pushState`, `replaceState`, back and forward). A change of the query string or the fragment alone is not a new page. Set `autoPageViews: false` to send them yourself:
+The client sends a page view (`page.viewed`) when it starts (or, before consent, when consent comes) and when a single-page app moves to a new path (`pushState`, `replaceState`, back and forward). A change of the query string or the fragment alone is not a new page. Set `autoPageViews: false` to send them yourself:
 
 ```ts
 mq.page();                        // the current page
@@ -145,7 +145,7 @@ mq.page({ section: 'pricing' });  // with your own properties
 
 The page (`path`, `url`, `title`, `referrer`) is in the event's properties, so a journey can start on a path. Your properties never replace those four.
 
-Two things to know: the first view is sent when the client starts (or, before consent, when consent comes), so if you load the SDK in `<head>` its `title` can be empty; and `referrer` is the page the visitor came from when the site loaded, not the previous route of a single-page app (the browser does not change it).
+Two things to know: the first view is sent when the client starts, so if you load the SDK in `<head>` its `title` can be empty; and `referrer` is the page the visitor came from when the site loaded, not the previous route of a single-page app (the browser does not change it).
 
 ### What the SDK collects
 

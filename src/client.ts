@@ -141,6 +141,7 @@ function isAnonymousId(value: string | undefined): value is string {
 }
 
 const TOUCHPOINT_MAX_AGE_MS = MQ_TP_MAX_AGE * 1_000;
+const CLOCK_SKEW_MS = 24 * 60 * 60 * 1_000;
 
 /**
  * Where the batches go: an http(s) address, or, on a web page, a path on the page's own origin (a first-party proxy,
@@ -194,8 +195,8 @@ export interface ClientOptions {
   /** Gives up on a request after this long and retries it (same messageIds). Default 10 000 ms. */
   requestTimeoutMs?: number;
   /**
-   * Records a page view (`page.viewed`) when the client starts and whenever a single-page app moves to a new path
-   * (`pushState`, `replaceState`, back and forward). Web only. Default true.
+   * Records a page view (`page.viewed`) when the client starts (or, before consent, when consent comes) and whenever a
+   * single-page app moves to a new path (`pushState`, `replaceState`, back and forward). Web only. Default true.
    */
   autoPageViews?: boolean;
   /** Turns the auto-collected `context` off. */
@@ -259,6 +260,8 @@ export class MaqetinClient {
   #touchpoint: StoredTouchpoint | undefined;
   /** The touchpoint last sent, for a storage that cannot keep it. */
   #touchpointSent: string | undefined;
+  /** The touchpoint of the event being made: marked sent once the queue took the event. */
+  #touchpointPending: string | undefined;
   readonly #channel: Channel;
   readonly #autoCollect: boolean;
   readonly #onError: (err: MaqetinError) => void;
@@ -310,11 +313,11 @@ export class MaqetinClient {
       options.storage === undefined && this.#channel === 'web'
         ? documentCookies(domain)
         : undefined;
-    // The consent record is the one thing the SDK reads before consent.
-    this.#consent = mergeConsent(
-      readConsent(read(this.#storage, CONSENT_KEY) ?? null),
-      options.consent ?? {},
-    );
+    // The consent record is the one thing the SDK reads before consent. The host's current answer is kept over it.
+    const stored = readConsent(read(this.#storage, CONSENT_KEY) ?? null);
+    this.#consent = mergeConsent(stored, options.consent ?? {});
+    if (options.consent !== undefined)
+      write(this.#storage, CONSENT_KEY, JSON.stringify(this.#consent));
     this.#autoCollect = options.disableAutoCollection !== true;
     this.#onError = options.onError ?? warnOnce();
     this.#timeoutMs = count('requestTimeoutMs', options.requestTimeoutMs, 10_000, 1);
@@ -345,6 +348,9 @@ export class MaqetinClient {
     if (this.#analyticsAllowed()) {
       this.#start();
       this.#viewThisPage();
+    } else if (this.#allows(stored, false)) {
+      // consent the last visit had is gone (withdrawn in the consent tool, or a child-directed start): so are its ids
+      this.#forgetStoredIds();
     }
     if (this.#pageViews) this.#watchPages();
     // Mobile Safari often never fires pagehide: a page that goes to the background is the last sure moment to send.
@@ -391,7 +397,7 @@ export class MaqetinClient {
       this.#noTokenFor = undefined;
       this.#wake.fire();
     }
-    return this.#queue.push(this.#withToken(call));
+    return this.#push(call);
   }
 
   /**
@@ -431,7 +437,7 @@ export class MaqetinClient {
       properties,
     });
     if (typeof call === 'string') return this.#invalid(call);
-    return this.#queue.push(this.#withToken(call));
+    return this.#push(call);
   }
 
   /**
@@ -511,9 +517,14 @@ export class MaqetinClient {
 
   /** Whether `analytics` lets the SDK keep ids and send events. A child-directed visitor never does. */
   #analyticsAllowed(): boolean {
-    if (this.#childDirected) return false;
-    const analytics = this.#consent.analytics;
-    return this.#consentMode === 'required' ? analytics === 'granted' : analytics !== 'denied';
+    return this.#allows(this.#consent, this.#childDirected);
+  }
+
+  #allows(consent: ConsentRecord, childDirected: boolean): boolean {
+    if (childDirected) return false;
+    return this.#consentMode === 'required'
+      ? consent.analytics === 'granted'
+      : consent.analytics !== 'denied';
   }
 
   /** Whether the click ids and `userAgentData` may be read and kept. */
@@ -616,8 +627,11 @@ export class MaqetinClient {
     this.#adCollecting = true;
     if (!this.#autoCollect) return;
     const now = Date.now();
+    // a capture time a day ahead of this clock is a clock that runs fast; further ahead it is garbage
     const fresh = (tp: StoredTouchpoint | undefined): tp is StoredTouchpoint =>
-      tp !== undefined && now - tp.capturedAtMs <= TOUCHPOINT_MAX_AGE_MS;
+      tp !== undefined &&
+      now - tp.capturedAtMs <= TOUCHPOINT_MAX_AGE_MS &&
+      tp.capturedAtMs - now <= CLOCK_SKEW_MS;
     const href = g.location?.href;
     const clickIds = typeof href === 'string' ? landingFromUrl(href)?.clickIds : undefined;
     const cookie = decodeTouchpoint(this.#cookies?.get(MQ_TP));
@@ -656,14 +670,25 @@ export class MaqetinClient {
     const value = encodeTouchpoint(tp);
     if (value === this.#touchpointSent || value === read(this.#storage, TOUCHPOINT_SENT_KEY))
       return undefined;
-    this.#touchpointSent = value;
-    write(this.#storage, TOUCHPOINT_SENT_KEY, value);
+    this.#touchpointPending = value;
     return tp;
+  }
+
+  /** Queues an event; the click ids it carries count as sent only once it is queued. */
+  #push(call: QueuedCall): boolean {
+    const pending = this.#touchpointPending;
+    this.#touchpointPending = undefined;
+    const queued = this.#queue.push(this.#withToken(call));
+    if (queued && pending !== undefined && this.#adCollecting) {
+      this.#touchpointSent = pending;
+      write(this.#storage, TOUCHPOINT_SENT_KEY, pending);
+    }
+    return queued;
   }
 
   /**
    * Forgets the user (logout): later tracks are anonymous until a new identify; a new anonymous id starts. On a web page
-   * it first sends a `detach` for this browser, so the user's messages stop reaching it. Does nothing without consent.
+   * it first sends a `detach` for this browser that names the user. Does nothing without consent.
    */
   reset(): void {
     if (!this.#collecting) return;
@@ -821,6 +846,7 @@ export class MaqetinClient {
 
   /** The consent snapshot always; the auto-collected fields unless turned off; the ad fields with ad storage consent. */
   #context(): EventContext {
+    this.#touchpointPending = undefined;
     const consent = consentSnapshot(this.#consent, this.#childDirected);
     if (!this.#autoCollect) return { consent };
     const ctx = collectContext(this.#storage, this.#device());

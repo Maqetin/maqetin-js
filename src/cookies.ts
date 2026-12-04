@@ -6,7 +6,7 @@ export interface CookieJar {
   get(name: string): string | undefined;
   /** Writes a script cookie; false when the browser did not keep it (cookies blocked). */
   set(name: string, value: string, maxAgeSeconds: number): boolean;
-  /** Expires the host-only cookie and the one on `domain`. */
+  /** Expires the host-only cookie and the one on `domain`, without reading any cookie first. */
   remove(name: string): void;
 }
 
@@ -47,7 +47,6 @@ export function documentCookies(domain: string | undefined): CookieJar | undefin
       return read()?.[name] === value;
     },
     remove(name) {
-      if (read()?.[name] === undefined) return;
       write(serializeCookie(name, '', { maxAgeSeconds: 0, secure: secure() }));
       if (domain !== undefined)
         write(serializeCookie(name, '', { maxAgeSeconds: 0, secure: secure(), domain }));
