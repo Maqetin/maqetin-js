@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { knownKeys } from '../test/fixture.js';
 import {
   CLICK_ID_KEYS,
   decodeTouchpoint,
@@ -15,9 +16,45 @@ interface CaptureCase {
   expect: { campaign: Record<string, unknown> | null };
 }
 
-const fixture = JSON.parse(
-  readFileSync(new URL('../conformance/click-ids.json', import.meta.url), 'utf8'),
-) as { capture: { cases: CaptureCase[] } };
+interface EncodeCase {
+  name: string;
+  input: { clickIds: Record<string, string>; t: number };
+  expect: { value: string };
+}
+
+interface DecodeCase {
+  name: string;
+  value: string;
+  expect: { clickIds: Record<string, string>; t: number } | null;
+}
+
+const fixture = knownKeys(
+  JSON.parse(readFileSync(new URL('../conformance/click-ids.json', import.meta.url), 'utf8')) as {
+    capture: { cases: CaptureCase[] };
+    mqTp: { encode: { cases: EncodeCase[] }; decode: { cases: DecodeCase[] } };
+  },
+  ['description', 'capture', 'mqTp', 'cookieHelper'],
+  'click-ids.json',
+);
+
+knownKeys(fixture.capture, ['cases'], 'capture');
+for (const c of fixture.capture.cases) {
+  knownKeys(c, ['name', 'url', 'expect'], `capture: ${c.name}`);
+  knownKeys(c.expect, ['campaign'], `capture: ${c.name}: expect`);
+}
+
+knownKeys(fixture.mqTp, ['encode', 'decode'], 'mqTp');
+knownKeys(fixture.mqTp.encode, ['cases'], 'mqTp.encode');
+knownKeys(fixture.mqTp.decode, ['cases'], 'mqTp.decode');
+for (const c of fixture.mqTp.encode.cases) {
+  knownKeys(c, ['name', 'input', 'expect'], `mqTp.encode: ${c.name}`);
+  knownKeys(c.input, ['clickIds', 't'], `mqTp.encode: ${c.name}: input`);
+  knownKeys(c.expect, ['value'], `mqTp.encode: ${c.name}: expect`);
+}
+for (const c of fixture.mqTp.decode.cases) {
+  knownKeys(c, ['name', 'value', 'expect'], `mqTp.decode: ${c.name}`);
+  if (c.expect !== null) knownKeys(c.expect, ['clickIds', 't'], `mqTp.decode: ${c.name}: expect`);
+}
 
 const wire = JSON.parse(
   readFileSync(new URL('../conformance/batch.wire.json', import.meta.url), 'utf8'),
@@ -56,6 +93,20 @@ describe('the click ids and UTM parameters of a landing URL (conformance/click-i
     ).toEqual({
       clickIds: { fbclid: 'f1' },
     });
+  });
+});
+
+describe('the mq_tp value (conformance/click-ids.json)', () => {
+  it.each(fixture.mqTp.encode.cases.map((c) => [c.name, c] as const))('encodes: %s', (_name, c) => {
+    expect(encodeTouchpoint({ clickIds: c.input.clickIds, capturedAtMs: c.input.t })).toBe(
+      c.expect.value,
+    );
+  });
+
+  it.each(fixture.mqTp.decode.cases.map((c) => [c.name, c] as const))('decodes: %s', (_name, c) => {
+    const want =
+      c.expect === null ? undefined : { clickIds: c.expect.clickIds, capturedAtMs: c.expect.t };
+    expect(decodeTouchpoint(c.value)).toEqual(want);
   });
 });
 

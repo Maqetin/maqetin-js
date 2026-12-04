@@ -1,5 +1,5 @@
 {
-  "description": "capture: the click identifiers and UTM parameters an SDK reads from a landing URL, as the campaign it sends on the first event of a touchpoint (null: nothing is sent). cookieHelper: what the server helper (touchpoints.fromRequest) writes. mq_tp is shown decoded as valueDecoded because its encoding is not decided yet.",
+  "description": "capture: the click identifiers and UTM parameters an SDK reads from a landing URL, as the campaign it sends on the first event of a touchpoint (null: nothing is sent). mqTp: the mq_tp cookie value, query pairs of the click ids in the order of the click id list, then t=<capture time in ms> (gclid=Cj0K&fbclid=IwAR0&t=1792749600000); encode gives the value written, decode the click ids and t read back (null: no touchpoint). cookieHelper: what the server helper (touchpoints.fromRequest) writes. mq_aid needs analytics (granted, or an opt-out jurisdiction unless denied); mq_tp and _fbc need adStorage the same way. A case without analytics is a host that passes none: mq_aid then follows adStorage. mq_tp is shown as valueDecoded: its click ids only; its t is the input nowMs.",
   "capture": {
     "cases": [
       {
@@ -105,6 +105,139 @@
         }
       }
     ]
+  },
+  "mqTp": {
+    "encode": {
+      "cases": [
+        {
+          "name": "click ids, then the capture time",
+          "input": {
+            "clickIds": {
+              "gclid": "Cj0K",
+              "fbclid": "IwAR0"
+            },
+            "t": 1792749600000
+          },
+          "expect": {
+            "value": "gclid=Cj0K&fbclid=IwAR0&t=1792749600000"
+          }
+        },
+        {
+          "name": "the pairs follow the order of the click id list, not the order they were read in",
+          "input": {
+            "clickIds": {
+              "msclkid": "m1",
+              "ttclid": "t1",
+              "gclid": "g1"
+            },
+            "t": 1792749600000
+          },
+          "expect": {
+            "value": "gclid=g1&ttclid=t1&msclkid=m1&t=1792749600000"
+          }
+        },
+        {
+          "name": "ScCid keeps its capital letters",
+          "input": {
+            "clickIds": {
+              "ScCid": "sc-123"
+            },
+            "t": 1792749600000
+          },
+          "expect": {
+            "value": "ScCid=sc-123&t=1792749600000"
+          }
+        },
+        {
+          "name": "a value is written as received: letters, digits, - and _ need no encoding",
+          "input": {
+            "clickIds": {
+              "fbclid": "IwAR0_Ab-C"
+            },
+            "t": 1792749600000
+          },
+          "expect": {
+            "value": "fbclid=IwAR0_Ab-C&t=1792749600000"
+          }
+        }
+      ]
+    },
+    "decode": {
+      "cases": [
+        {
+          "name": "click ids and the capture time",
+          "value": "gclid=Cj0K&fbclid=IwAR0&t=1792749600000",
+          "expect": {
+            "clickIds": {
+              "gclid": "Cj0K",
+              "fbclid": "IwAR0"
+            },
+            "t": 1792749600000
+          }
+        },
+        {
+          "name": "pairs in another order are read the same",
+          "value": "t=1792749600000&msclkid=m1&gclid=g1",
+          "expect": {
+            "clickIds": {
+              "gclid": "g1",
+              "msclkid": "m1"
+            },
+            "t": 1792749600000
+          }
+        },
+        {
+          "name": "a name that is not on the list is ignored",
+          "value": "gclid=g1&igshid=x&t=1792749600000",
+          "expect": {
+            "clickIds": {
+              "gclid": "g1"
+            },
+            "t": 1792749600000
+          }
+        },
+        {
+          "name": "no click id: no touchpoint",
+          "value": "t=1792749600000",
+          "expect": null
+        },
+        {
+          "name": "a name in the wrong case is no click id",
+          "value": "GCLID=g1&t=1792749600000",
+          "expect": null
+        },
+        {
+          "name": "an empty value is no click id",
+          "value": "gclid=&t=1792749600000",
+          "expect": null
+        },
+        {
+          "name": "no capture time: no touchpoint",
+          "value": "gclid=g1",
+          "expect": null
+        },
+        {
+          "name": "a capture time that is not whole milliseconds",
+          "value": "gclid=g1&t=1.5",
+          "expect": null
+        },
+        {
+          "name": "a negative capture time",
+          "value": "gclid=g1&t=-1",
+          "expect": null
+        },
+        {
+          "name": "a capture time that is not a number",
+          "value": "gclid=g1&t=soon",
+          "expect": null
+        },
+        {
+          "name": "an empty value",
+          "value": "",
+          "expect": null
+        }
+      ]
+    }
   },
   "cookieHelper": {
     "cookies": {
@@ -317,6 +450,113 @@
               "name": "_fbc",
               "value": "fb.1.1792749600000.IwAR0abc",
               "domain": "example.com"
+            }
+          ]
+        }
+      },
+      {
+        "name": "analytics denied, ad storage granted: the click ids are kept, mq_aid is not written",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "denied",
+          "adStorage": "granted",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "gclid": "g1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "analytics granted, ad storage denied: mq_aid only, the click ids are not kept",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "granted",
+          "adStorage": "denied",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            }
+          ]
+        }
+      },
+      {
+        "name": "analytics not decided, ad storage granted: the click ids only",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "unset",
+          "adStorage": "granted",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "gclid": "g1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "an opt-out jurisdiction with analytics denied: the click ids only",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "denied",
+          "jurisdiction": "opt-out",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "gclid": "g1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "an opt-out jurisdiction with analytics not decided: mq_aid and the click ids",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "unset",
+          "jurisdiction": "opt-out",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            },
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "gclid": "g1"
+              }
             }
           ]
         }
