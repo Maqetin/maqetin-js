@@ -47,7 +47,10 @@
                     "format": "date-time"
                   }
                 },
-                "additionalProperties": {}
+                "additionalProperties": {},
+                "propertyNames": {
+                  "pattern": "^[^\\x00]*$"
+                }
               },
               "channel": {
                 "type": "string",
@@ -420,7 +423,7 @@
                 "default": {},
                 "type": "object",
                 "propertyNames": {
-                  "type": "string"
+                  "pattern": "^[^\\x00]*$"
                 },
                 "additionalProperties": {}
               },
@@ -909,13 +912,6 @@
                       "denied",
                       "not_determined"
                     ]
-                  },
-                  "marketingOptIn": {
-                    "type": "boolean"
-                  },
-                  "marketingOptInAt": {
-                    "type": "string",
-                    "format": "date-time"
                   }
                 },
                 "required": [
