@@ -58,6 +58,11 @@ export function consentProblem(input: unknown): string | undefined {
   return undefined;
 }
 
+/** True when two records hold the same purposes and text version (their times aside). */
+export function sameConsent(a: ConsentRecord, b: ConsentRecord): boolean {
+  return PURPOSES.every((key) => a[key] === b[key]) && a.v === b.v;
+}
+
 /** The valid parts of `input` over `base`. */
 export function mergeConsent(base: ConsentRecord, input: Partial<ConsentInput>): ConsentRecord {
   const out: ConsentRecord = { ...base };

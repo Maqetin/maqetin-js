@@ -1037,6 +1037,45 @@ describe('touchpoints', () => {
     expect(dev.invalid).toEqual([]);
   });
 
+  it('an identify never carries the click ids: the next track does (a touchpoint is made from a track)', async () => {
+    const dev = new Device();
+    const { c } = dev.client({ consent: { analytics: 'granted' }, autoPageViews: false });
+    c.setConsent({ adStorage: 'granted' });
+    c.identify('u_1');
+    c.track('signed.up');
+    await c.flush();
+    const withIds = dev.sent.filter((i) => i.context?.campaign?.clickIds !== undefined);
+    expect(withIds.map((i) => i.type)).toEqual(['track']);
+    expect(withIds[0]).toMatchObject({ event: 'signed.up' });
+  });
+
+  it('the consent option stamps a new answer once; the same answer on the next load keeps its time', () => {
+    const dev = new Device();
+    dev.client({ consent: { analytics: 'granted' }, autoPageViews: false });
+    const first = JSON.parse(dev.ls.get('maqetin.consent') ?? '{}').ts;
+    expect(first).toBe(NOW.toISOString());
+    vi.setSystemTime(NOW.getTime() + DAY);
+    dev.client({ consent: { analytics: 'granted' }, autoPageViews: false });
+    expect(JSON.parse(dev.ls.get('maqetin.consent') ?? '{}').ts).toBe(first);
+    dev.client({ consent: { analytics: 'granted', adStorage: 'granted' }, autoPageViews: false });
+    expect(JSON.parse(dev.ls.get('maqetin.consent') ?? '{}').ts).toBe(
+      new Date(NOW.getTime() + DAY).toISOString(),
+    );
+  });
+
+  it('setConsent with the same answer again keeps its time', () => {
+    const dev = new Device();
+    const { c } = dev.client({ autoPageViews: false });
+    c.setConsent({ analytics: 'granted' });
+    vi.setSystemTime(NOW.getTime() + 1_000);
+    c.setConsent({ analytics: 'granted' });
+    expect(JSON.parse(dev.ls.get('maqetin.consent') ?? '{}').ts).toBe(NOW.toISOString());
+    c.setConsent({ analytics: 'granted', v: 2 });
+    expect(JSON.parse(dev.ls.get('maqetin.consent') ?? '{}').ts).toBe(
+      new Date(NOW.getTime() + 1_000).toISOString(),
+    );
+  });
+
   it('new click ids are a new touchpoint, sent once', async () => {
     const dev = new Device();
     await dev.client({ consentMode: 'optOut' }).c.flush();

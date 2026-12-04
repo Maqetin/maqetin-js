@@ -5,6 +5,7 @@ import {
   isConsentMode,
   mergeConsent,
   readConsent,
+  sameConsent,
   unsetConsent,
   userAgentData,
 } from './consent.js';
@@ -319,8 +320,13 @@ export class MaqetinClient {
     // The consent record is the one thing the SDK reads before consent. The host's current answer is kept over it.
     const stored = readConsent(read(this.#storage, CONSENT_KEY) ?? null);
     this.#consent = mergeConsent(stored, options.consent ?? {});
-    if (options.consent !== undefined)
+    if (options.consent !== undefined) {
+      // an answer the record did not hold yet is a new answer: it gets its time now. The same answer on every page load
+      // keeps the first time, so Maqetin keeps one consent record for it, not one per load
+      if (stored.ts === undefined || !sameConsent(stored, this.#consent))
+        this.#consent.ts = new Date().toISOString();
       write(this.#storage, CONSENT_KEY, JSON.stringify(this.#consent));
+    }
     this.#autoCollect = options.disableAutoCollection !== true;
     this.#onError = options.onError ?? warnOnce();
     this.#timeoutMs = count('requestTimeoutMs', options.requestTimeoutMs, 10_000, 1);
@@ -436,7 +442,7 @@ export class MaqetinClient {
     const call = this.#serialize({
       type: 'track',
       ...(userId === undefined ? {} : { userId }),
-      ...this.#base(options.timestamp),
+      ...this.#base(options.timestamp, true),
       event,
       properties,
     });
@@ -476,7 +482,8 @@ export class MaqetinClient {
   }
 
   /**
-   * Sets the host's consent; purposes not given keep their value. `v` is the version of your consent text. A grant of
+   * Sets the host's consent; purposes not given keep their value. `v` is the version of your consent text. A changed
+   * answer is stamped with the time now; the same answer again keeps its time. A grant of
    * `analytics` starts collecting (the view of the current page goes then); a withdrawal drops what is queued and
    * deletes the stored ids. Returns false if refused (reported).
    */
@@ -484,7 +491,11 @@ export class MaqetinClient {
     const problem = consentProblem(consent);
     if (problem) return this.#invalid(`setConsent: ${problem}`);
     this.#applyConsent(() => {
-      this.#consent = { ...mergeConsent(this.#consent, consent), ts: new Date().toISOString() };
+      const next = mergeConsent(this.#consent, consent);
+      // the same answer again (a consent tool that calls back on every load) keeps its time: one record per answer
+      if (next.ts === undefined || !sameConsent(this.#consent, next))
+        next.ts = new Date().toISOString();
+      this.#consent = next;
       write(this.#storage, CONSENT_KEY, JSON.stringify(this.#consent));
     });
     return true;
@@ -888,18 +899,19 @@ export class MaqetinClient {
     return 'wait';
   }
 
-  #base(at?: Date) {
+  /** `touch`: a track, which may carry the touchpoint's click ids (Maqetin records a touchpoint from a track only). */
+  #base(at?: Date, touch = false) {
     return {
       messageId: uuid(),
       anonymousId: this.#anonymousId,
       timestamp: (at ?? new Date()).toISOString(),
       channel: this.#channel,
-      context: this.#context(),
+      context: this.#context(touch),
     };
   }
 
   /** The consent snapshot always; the auto-collected fields unless turned off; the ad fields with ad storage consent. */
-  #context(): EventContext {
+  #context(touch: boolean): EventContext {
     this.#touchpointPending = undefined;
     const consent = consentSnapshot(this.#consent, this.#childDirected);
     if (!this.#autoCollect) return { consent };
@@ -907,7 +919,7 @@ export class MaqetinClient {
     if (this.#adCollecting) {
       const ua = userAgentData();
       if (ua !== undefined) ctx.userAgentData = ua;
-      const tp = this.#clickIdsDue();
+      const tp = touch ? this.#clickIdsDue() : undefined;
       if (tp !== undefined)
         ctx.campaign = {
           ...ctx.campaign,
