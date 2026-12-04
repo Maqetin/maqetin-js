@@ -325,12 +325,12 @@ const { anonymousId, clickIds, campaign, setCookies } = mq.touchpoints.fromReque
 - `request` is a Web `Request`, or any object with an absolute `url` and `headers.get(name)`. A URL that is not absolute `http(s)` is read as having no click ids.
 - `send: true` queues a `page.viewed` for `anonymousId`: the page's `url`, `path` and `referrer` without query or fragment, the `User-Agent`, and the campaign with its click ids. It is sent with the rest of the queue, so `flush()` in a serverless handler as usual. The web client also sends a `page.viewed` when it starts (`autoPageViews`, default true), so a page that runs both records the landing twice: use `send: true` only where the web SDK does not run, or turn one off.
 - It never throws: a request it cannot read answers `{ setCookies: [] }`.
-- Give the web client the same `cookieDomain` as the `domain` you pass here, so both write the cookies in one scope.
+- Give the web client the same `cookieDomain` as the `domain` you pass here, so both write the cookies in one scope. The web client reports a cookie it cannot replace (another scope it does not know, such as another path) to `onError` as `invalid_call`.
 
 | Cookie | Value | Lifetime | Attributes | Written when |
 |---|---|---|---|---|
 | `mq_aid` | The visitor's anonymous id | 395 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | It is absent or not valid |
-| `mq_tp` | The latest click ids and when they were captured, `gclid=…&t=<ms>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries click ids that `mq_tp` does not already hold from the last 90 days |
+| `mq_tp` | The latest click ids and when they were captured, `gclid=…&t=<ms>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries click ids. If `mq_tp` already holds the same ones from the last 90 days, it is written again with their first capture time and the rest of its life, so a cookie the page wrote becomes one your server set |
 | `_fbc` | Meta's click cookie, `fb.<subdomain index>.<time ms>.<fbclid>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries an `fbclid` and `_fbc` is absent or holds another one |
 
 None is `HttpOnly`: the web SDK reads `mq_aid` and `mq_tp`. All are `Secure`, so a page served over plain `http:` can neither read nor delete them. `_fbc` is for the ad platforms' own scripts and for conversion uploads.
