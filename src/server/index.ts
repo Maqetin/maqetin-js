@@ -23,6 +23,7 @@ import type { MaqetinError } from '../types.js';
 import { SDK_NAME, SDK_VERSION } from '../version.js';
 import {
   absoluteUrl,
+  type TouchpointCookies,
   type TouchpointOptions,
   type TouchpointRequest,
   type TouchpointResult,
@@ -165,6 +166,16 @@ const CONTEXT_LIMITS = { locale: 35, timezone: 64 } as const;
 const MAX_USER_AGENT = 512;
 /** The caps the gateway puts on a page's `url`, `path` and `referrer`. */
 const PAGE_CAP = { url: 768, path: 256, referrer: 512 } as const;
+
+/** The campaign a `page.viewed` carries: the UTM parameters, and the click ids only under ad storage consent. */
+function sentCampaign(tp: TouchpointCookies, nowMs: number): Record<string, unknown> | undefined {
+  if (tp.campaign === undefined) return undefined;
+  if (!tp.adAllowed || tp.clickIds === undefined) {
+    const { clickIds: _dropped, ...utm } = tp.campaign;
+    return Object.keys(utm).length === 0 ? undefined : utm;
+  }
+  return { ...tp.campaign, capturedAt: new Date(tp.capturedAtMs ?? nowMs).toISOString() };
+}
 const UNAUTHORIZED_HINT =
   'Check that the secret key is right, active and has the events:write scope';
 
@@ -186,8 +197,10 @@ export class MaqetinServer {
   readonly messages: { send(message: OutboundMessage & SendOptions): Promise<SendResult> };
   /**
    * `fromRequest(request, options)` reads the click ids and UTM parameters of a landing request and answers the
-   * first-party cookies to set (`mq_aid`, `mq_tp`, `_fbc`). Writes nothing unless `consent.adStorage` is `granted` or
-   * the jurisdiction is `opt-out`. With `send: true` it also queues a `page.viewed` for the visitor. Never throws.
+   * first-party cookies to set (`mq_aid`, `mq_tp`, `_fbc`). `mq_aid` needs `consent.analytics` (`consent.adStorage`
+   * when `analytics` is not given), `mq_tp` and `_fbc` need `consent.adStorage`; each is allowed when `granted`, or in an
+   * `opt-out` jurisdiction unless `denied`. With `send: true` and analytics consent it also queues a `page.viewed` for
+   * the visitor, with the click ids only under ad storage consent. Never throws.
    */
   readonly touchpoints: {
     fromRequest(request: TouchpointRequest, options?: TouchpointOptions): TouchpointResult;
@@ -376,6 +389,7 @@ export class MaqetinServer {
       const tp = touchpointCookies({
         url: req.url,
         cookieHeader: header('cookie'),
+        analytics: opts.consent?.analytics,
         adStorage: opts.consent?.adStorage,
         jurisdiction: opts.jurisdiction,
         domain: opts.domain,
@@ -386,15 +400,7 @@ export class MaqetinServer {
         const page = tp.parsed.origin + tp.parsed.pathname;
         const referrer = absoluteUrl(header('referer'));
         const userAgent = header('user-agent');
-        const campaign =
-          tp.campaign === undefined
-            ? undefined
-            : {
-                ...tp.campaign,
-                ...(tp.clickIds === undefined
-                  ? {}
-                  : { capturedAt: new Date(tp.capturedAtMs ?? nowMs).toISOString() }),
-              };
+        const campaign = sentCampaign(tp, nowMs);
         const queued = this.#safeBuild(
           'track',
           {

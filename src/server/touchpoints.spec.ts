@@ -416,3 +416,99 @@ describe('MaqetinServer touchpoints.fromRequest', () => {
     expect(out).toMatchObject({ anonymousId: 'a_9', clickIds: { ttclid: 't1' } });
   });
 });
+
+describe('touchpointCookies: analytics consent keeps mq_aid, ad storage keeps the click ids', () => {
+  const at = (input: {
+    analytics?: 'granted' | 'denied' | 'unset';
+    adStorage?: 'granted' | 'denied' | 'unset';
+    jurisdiction?: 'opt-in' | 'opt-out';
+    cookieHeader?: string;
+  }) =>
+    touchpointCookies({
+      url: 'https://example.com/?fbclid=F1&utm_source=meta',
+      cookieHeader: input.cookieHeader ?? null,
+      analytics: input.analytics,
+      adStorage: input.adStorage,
+      jurisdiction: input.jurisdiction,
+      nowMs: NOW,
+      newAnonymousId: () => 'a_new',
+    });
+  const names = (out: ReturnType<typeof at>) => out.writes.map((w) => w.name);
+
+  it('analytics denied, ad storage granted: the click ids are kept, no anonymous id is written or returned', () => {
+    const out = at({ analytics: 'denied', adStorage: 'granted' });
+    expect(names(out)).toEqual(['mq_tp', '_fbc']);
+    expect(out.anonymousId).toBeUndefined();
+  });
+
+  it('analytics denied: an mq_aid already there is not returned', () => {
+    const out = at({ analytics: 'denied', adStorage: 'granted', cookieHeader: 'mq_aid=a_1' });
+    expect(out.anonymousId).toBeUndefined();
+    expect(names(out)).toEqual(['mq_tp', '_fbc']);
+  });
+
+  it('analytics granted, ad storage denied: only mq_aid is written', () => {
+    const out = at({ analytics: 'granted', adStorage: 'denied' });
+    expect(names(out)).toEqual(['mq_aid']);
+    expect(out.anonymousId).toBe('a_new');
+  });
+
+  it('analytics unset: no mq_aid in an opt-in jurisdiction, mq_aid in an opt-out one', () => {
+    expect(names(at({ analytics: 'unset', adStorage: 'granted' }))).toEqual(['mq_tp', '_fbc']);
+    expect(names(at({ analytics: 'unset', jurisdiction: 'opt-out' }))).toEqual([
+      'mq_aid',
+      'mq_tp',
+      '_fbc',
+    ]);
+  });
+
+  it('analytics denied in an opt-out jurisdiction: no mq_aid', () => {
+    expect(names(at({ analytics: 'denied', jurisdiction: 'opt-out' }))).toEqual(['mq_tp', '_fbc']);
+  });
+
+  it('analytics left out: mq_aid follows ad storage', () => {
+    expect(names(at({ adStorage: 'granted' }))).toEqual(['mq_aid', 'mq_tp', '_fbc']);
+    expect(names(at({ adStorage: 'denied' }))).toEqual([]);
+  });
+});
+
+describe('MaqetinServer touchpoints.fromRequest: analytics consent', () => {
+  it('analytics denied, ad storage granted: send: true sends nothing and no anonymous id is returned', async () => {
+    const f = eventsFetch();
+    const mq = server(f.fetch);
+    const out = mq.touchpoints.fromRequest(
+      request('https://example.com/?gclid=g1', { cookie: 'mq_aid=a_1' }),
+      { consent: { analytics: 'denied', adStorage: 'granted' }, send: true },
+    );
+    expect(out.anonymousId).toBeUndefined();
+    expect(out.setCookies.map((c) => c.split('=', 1)[0])).toEqual(['mq_tp']);
+    expect(await mq.flush()).toEqual({ flushed: 0, dropped: 0 });
+    expect(f.sent).toHaveLength(0);
+  });
+
+  it('analytics granted, ad storage denied: send: true sends the UTM campaign without click ids', async () => {
+    const f = eventsFetch();
+    const mq = server(f.fetch);
+    const out = mq.touchpoints.fromRequest(
+      request('https://example.com/?gclid=g1&utm_source=ads&utm_campaign=spring'),
+      { consent: { analytics: 'granted', adStorage: 'denied' }, send: true },
+    );
+    expect(out.setCookies.map((c) => c.split('=', 1)[0])).toEqual(['mq_aid']);
+    expect(await mq.flush()).toEqual({ flushed: 1, dropped: 0 });
+    expect(BatchWireSchema.safeParse(f.sent[0]).success).toBe(true);
+    const item = (f.sent[0] as { batch: Array<{ context: { campaign?: unknown } }> }).batch[0];
+    expect(item?.context.campaign).toEqual({ source: 'ads', name: 'spring' });
+  });
+
+  it('analytics granted, ad storage denied, no UTM: the event has no campaign', async () => {
+    const f = eventsFetch();
+    const mq = server(f.fetch);
+    mq.touchpoints.fromRequest(request('https://example.com/?gclid=g1'), {
+      consent: { analytics: 'granted', adStorage: 'denied' },
+      send: true,
+    });
+    await mq.flush();
+    const item = (f.sent[0] as { batch: Array<{ context: Record<string, unknown> }> }).batch[0];
+    expect(item?.context).not.toHaveProperty('campaign');
+  });
+});

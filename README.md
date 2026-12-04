@@ -330,26 +330,26 @@ Why on the server: Safari can cut a cookie written by a script to 24 hours on a 
 
 The web SDK reads these cookies and never rewrites one that holds the same value, so they keep the life your server gave them.
 
-**Consent.** Nothing is written unless you pass `consent: { adStorage: 'granted' }`, or `jurisdiction: 'opt-out'` for a visitor who has not denied. `adStorage: 'denied'` always wins. Otherwise `setCookies` is empty, `anonymousId` is absent and nothing is sent. The click ids and campaign of the URL are still returned: reading the request URL stores nothing on the device.
+**Consent.** Each cookie needs its own purpose. `mq_aid` (and so `anonymousId` and `send`) needs `analytics`; `mq_tp` and `_fbc` need `adStorage`. A purpose is allowed when it is `granted`, or with `jurisdiction: 'opt-out'` for a visitor who has not denied it; `denied` always wins. If you leave `analytics` out, `mq_aid` and `send` follow `adStorage`. Pass `analytics` whenever your consent tool asks for it separately: a visitor who denies analytics but allows ads then keeps the click ids without an anonymous id, and nothing is sent. With analytics but not ad storage, `send` sends the UTM parameters without the click ids. With neither, `setCookies` is empty and `anonymousId` is absent. The click ids and campaign of the URL are always returned: reading the request URL stores nothing on the device.
 
 ```ts
 const { anonymousId, clickIds, campaign, setCookies } = mq.touchpoints.fromRequest(request, {
-  consent: { adStorage: 'granted' }, // or jurisdiction: 'opt-out'
+  consent: { analytics: 'granted', adStorage: 'granted' }, // or jurisdiction: 'opt-out'
   domain: 'example.com', // share the cookies across subdomains; default: this host only
   send: true, // also queue the visit as a `page.viewed`
 });
 ```
 
 - `request` is a Web `Request`, or any object with an absolute `url` and `headers.get(name)`. A URL that is not absolute `http(s)` is read as having no click ids.
-- `send: true` queues a `page.viewed` for `anonymousId`: the page's `url`, `path` and `referrer` without query or fragment, the `User-Agent`, and the campaign with its click ids. It is sent with the rest of the queue, so `flush()` in a serverless handler as usual. The web client also sends a `page.viewed` when it starts (`autoPageViews`, default true), so a page that runs both records the landing twice: use `send: true` only where the web SDK does not run, or turn one off.
+- `send: true` queues a `page.viewed` for `anonymousId` (so only with analytics consent): the page's `url`, `path` and `referrer` without query or fragment, the `User-Agent`, and the campaign, with its click ids under ad storage consent. It is sent with the rest of the queue, so `flush()` in a serverless handler as usual. The web client also sends a `page.viewed` when it starts (`autoPageViews`, default true), so a page that runs both records the landing twice: use `send: true` only where the web SDK does not run, or turn one off.
 - It never throws: a request it cannot read answers `{ setCookies: [] }`.
 - Give the web client the same `cookieDomain` as the `domain` you pass here, so both write the cookies in one scope. The web client reports a cookie it cannot replace (another scope it does not know, such as another path) to `onError` as `invalid_call`.
 
 | Cookie | Value | Lifetime | Attributes | Written when |
 |---|---|---|---|---|
-| `mq_aid` | The visitor's anonymous id | 395 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | It is absent or not valid |
-| `mq_tp` | The latest click ids and when they were captured, `gclid=…&t=<ms>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries click ids. If `mq_tp` already holds the same ones from the last 90 days, it is written again with their first capture time and the rest of its life, so a cookie the page wrote becomes one your server set |
-| `_fbc` | Meta's click cookie, `fb.<subdomain index>.<time ms>.<fbclid>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries an `fbclid` and `_fbc` is absent or holds another one |
+| `mq_aid` | The visitor's anonymous id | 395 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | Analytics is allowed and it is absent or not valid |
+| `mq_tp` | The latest click ids and when they were captured, `gclid=…&t=<ms>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | Ad storage is allowed and the URL carries click ids. If `mq_tp` already holds the same ones from the last 90 days, it is written again with their first capture time and the rest of its life, so a cookie the page wrote becomes one your server set |
+| `_fbc` | Meta's click cookie, `fb.<subdomain index>.<time ms>.<fbclid>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | Ad storage is allowed, the URL carries an `fbclid` and `_fbc` is absent or holds another one |
 
 None is `HttpOnly`: the web SDK reads `mq_aid` and `mq_tp`. All are `Secure`, so a page served over plain `http:` (other than `localhost`) can neither read nor delete them. `_fbc` is for the ad platforms' own scripts and for conversion uploads.
 
@@ -363,8 +363,10 @@ import { MaqetinServer } from '@maqetin/sdk-js/server';
 const mq = new MaqetinServer({ secretKey: process.env.MAQETIN_SECRET_KEY! });
 
 export function middleware(request: NextRequest) {
-  const adStorage = request.cookies.get('consent_ads')?.value === 'yes' ? 'granted' : 'denied';
-  const { setCookies } = mq.touchpoints.fromRequest(request, { consent: { adStorage } });
+  const choice = (name: string) => (request.cookies.get(name)?.value === 'yes' ? 'granted' : 'denied');
+  const { setCookies } = mq.touchpoints.fromRequest(request, {
+    consent: { analytics: choice('consent_analytics'), adStorage: choice('consent_ads') },
+  });
   const response = NextResponse.next();
   for (const value of setCookies) response.headers.append('Set-Cookie', value);
   return response;
@@ -379,7 +381,7 @@ export const config = { matcher: ['/((?!api|_next|.*\\..*).*)'] };
 app.get(['/', '/pricing', '/landing/*'], (req, res, next) => {
   const { setCookies } = mq.touchpoints.fromRequest(
     { url: `${req.protocol}://${req.get('host')}${req.originalUrl}`, headers: { get: (name) => req.get(name) } },
-    { consent: { adStorage: hasAdConsent(req) ? 'granted' : 'denied' } },
+    { consent: { analytics: analyticsChoice(req), adStorage: adChoice(req) } }, // 'granted' or 'denied', from your consent tool
   );
   for (const value of setCookies) res.append('Set-Cookie', value);
   next();
