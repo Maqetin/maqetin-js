@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+import { knownKeys } from '../../test/fixture.js';
 import { BatchWireSchema } from '../../test/wire.js';
 import { decodeTouchpoint, encodeTouchpoint } from '../touchpoint.js';
 import { MaqetinServer, type ServerFetchLike } from './index.js';
@@ -37,7 +38,25 @@ interface HelperCase {
 const fixture = JSON.parse(
   readFileSync(new URL('../../conformance/click-ids.json', import.meta.url), 'utf8'),
 ) as { cookieHelper: { cookies: Record<string, CookieSpec>; cases: HelperCase[] } };
-const { cookies: COOKIES, cases } = fixture.cookieHelper;
+const { cookies: COOKIES, cases } = knownKeys(
+  fixture.cookieHelper,
+  ['cookies', 'cases'],
+  'cookieHelper',
+);
+for (const [name, spec] of Object.entries(COOKIES)) {
+  knownKeys(
+    spec,
+    ['maxAgeSeconds', 'sameSite', 'secure', 'httpOnly'],
+    `cookieHelper.cookies.${name}`,
+  );
+}
+for (const c of cases) {
+  knownKeys(c, ['name', 'input', 'expect'], `cookieHelper: ${c.name}`);
+  knownKeys(c.expect, ['writes'], `cookieHelper: ${c.name}: expect`);
+  for (const w of c.expect.writes) {
+    knownKeys(w, ['name', 'value', 'valueDecoded', 'domain'], `cookieHelper: ${c.name}: write`);
+  }
+}
 
 const NOW = 1792749600000;
 const SECRET = 'mq_sec_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
@@ -47,16 +66,29 @@ function cookieHeader(cookies: Record<string, string>): string | null {
   return pairs.length === 0 ? null : pairs.join('; ');
 }
 
+/** Maps a case input to `touchpointCookies`; an input key it does not map throws. */
 function run(input: HelperCase['input']) {
+  const {
+    url,
+    cookies,
+    analytics,
+    adStorage,
+    jurisdiction,
+    domain,
+    nowMs,
+    newAnonymousId,
+    ...rest
+  } = input;
+  knownKeys(rest, [], 'cookieHelper input');
   return touchpointCookies({
-    url: input.url,
-    cookieHeader: cookieHeader(input.cookies),
-    analytics: input.analytics,
-    adStorage: input.adStorage,
-    jurisdiction: input.jurisdiction,
-    domain: input.domain,
-    nowMs: input.nowMs,
-    newAnonymousId: () => input.newAnonymousId,
+    url,
+    cookieHeader: cookieHeader(cookies),
+    analytics,
+    adStorage,
+    jurisdiction,
+    domain,
+    nowMs,
+    newAnonymousId: () => newAnonymousId,
   });
 }
 
