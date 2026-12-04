@@ -565,12 +565,6 @@ export class MaqetinClient {
   #stop(): void {
     const dropped = this.#queue.abandon(false);
     if (!this.#closed) this.#queue = new EventQueue(this.#queueOptions);
-    if (dropped > 0)
-      this.#report({
-        kind: 'consent',
-        message: 'consent was withdrawn; the calls not yet accepted were dropped',
-        dropped,
-      });
     this.#collecting = false;
     this.#adCollecting = false;
     this.#userId = undefined;
@@ -582,6 +576,13 @@ export class MaqetinClient {
     this.#touchpoint = undefined;
     this.#touchpointSent = undefined;
     this.#forgetStoredIds();
+    // last: an onError that calls back in finds nothing collecting
+    if (dropped > 0)
+      this.#report({
+        kind: 'consent',
+        message: 'consent was withdrawn; the calls not yet accepted were dropped',
+        dropped,
+      });
   }
 
   #forgetStoredIds(): void {

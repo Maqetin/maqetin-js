@@ -411,6 +411,28 @@ describe('consent', () => {
     ]);
   });
 
+  it('an onError that tracks on the withdrawal report sends nothing', async () => {
+    const dev = new Device('https://brand.example/');
+    let client: MaqetinClient | undefined;
+    const tracked: boolean[] = [];
+    const { c } = dev.client({
+      consentMode: 'optOut',
+      autoPageViews: false,
+      onError: (err) => {
+        if (err.kind === 'consent' && /withdrawn/.test(err.message))
+          tracked.push(client?.track('consent_withdrawn') ?? true);
+      },
+    });
+    client = c;
+    c.track('queued');
+    c.optOut();
+    await vi.runAllTimersAsync();
+    await c.flush();
+    expect(tracked).toEqual([false]);
+    expect(dev.sent).toEqual([]);
+    expect(dev.storedIds()).toEqual([]);
+  });
+
   it('a withdrawal expires the cookies on the host and on cookieDomain', () => {
     const dev = new Device('https://www.brand.example/?gclid=g1');
     const { c } = dev.client({ consentMode: 'optOut', cookieDomain: 'brand.example' });
