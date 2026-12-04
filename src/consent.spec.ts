@@ -908,6 +908,52 @@ describe('where the anonymous id lives', () => {
     expect(dev.cookies.has('_fbc')).toBe(true);
   });
 
+  it.each([
+    [
+      'ad storage denied while collecting, ads never on',
+      { consent: { analytics: 'granted' as const } },
+      (c: MaqetinClient) => c.setConsent({ adStorage: 'denied' }),
+    ],
+    [
+      'ad storage denied with analytics undecided',
+      {},
+      (c: MaqetinClient) => c.setConsent({ adStorage: 'denied' }),
+    ],
+    [
+      'a start with ad storage denied and analytics undecided',
+      { consent: { adStorage: 'denied' as const } },
+      () => undefined,
+    ],
+  ])('%s expires _fbc', (_name, opts, act) => {
+    const dev = new Device('https://www.brand.example/');
+    dev.cookies.set('_fbc', `fb.1.${NOW.getTime()}.IwAR0`, 'brand.example');
+    const { c } = dev.client({ ...opts, autoPageViews: false });
+    act(c);
+    expect(dev.cookies.has('_fbc')).toBe(false);
+  });
+
+  it('ad storage back to unset keeps _fbc: only a denial deletes it', () => {
+    const dev = new Device('https://www.brand.example/?gclid=g1');
+    dev.cookies.set('_fbc', `fb.1.${NOW.getTime()}.IwAR0`, 'brand.example');
+    const { c } = dev.client({
+      consent: { analytics: 'granted', adStorage: 'granted' },
+      autoPageViews: false,
+    });
+    c.setConsent({ adStorage: 'unset' });
+    expect(dev.cookies.has('_fbc')).toBe(true);
+  });
+
+  it.each([['a host with an underscore', 'https://my_app.brand.example/']])(
+    'a withdrawal on %s expires a cookie on the parent domain',
+    (_name, href) => {
+      const dev = new Device(href);
+      dev.cookies.set('mq_aid', 'a1', 'brand.example');
+      const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+      c.optOut();
+      expect(dev.cookies.has('mq_aid')).toBe(false);
+    },
+  );
+
   it('a start with ad storage denied expires _fbc', () => {
     const dev = new Device('https://www.brand.example/');
     dev.cookies.set('_fbc', `fb.1.${NOW.getTime()}.IwAR0`, 'brand.example');

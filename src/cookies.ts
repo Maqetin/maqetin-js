@@ -13,7 +13,7 @@ export interface CookieJar {
   remove(name: string): void;
 }
 
-const HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+const HOST = /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/;
 
 /** The host and each of its parent domains down to two labels; none for an IP address or a single-label host. */
 function parentDomains(host: string): string[] {

@@ -355,7 +355,7 @@ export class MaqetinClient {
       // consent the last visit had is gone, or the visitor said no: ids kept before (an older version kept them without
       // asking) go too. A visitor with nothing decided keeps them until the consent tool answers.
       this.#forgetStoredIds();
-    }
+    } else this.#forgetFbcIfDenied();
     if (this.#pageViews) this.#watchPages();
     // Mobile Safari often never fires pagehide: a page that goes to the background is the last sure moment to send.
     const doc = g.document;
@@ -544,6 +544,7 @@ export class MaqetinClient {
   /** Changes the consent state, then starts or stops what it now allows. */
   #applyConsent(change: () => void): void {
     change();
+    this.#forgetFbcIfDenied();
     const allowed = this.#analyticsAllowed();
     if (allowed && !this.#collecting) {
       this.#start();
@@ -707,7 +708,7 @@ export class MaqetinClient {
     remove(this.#storage, TOUCHPOINT_KEY);
     remove(this.#storage, TOUCHPOINT_SENT_KEY);
     this.#cookies?.remove(MQ_TP);
-    this.#cookies?.remove(FBC);
+    this.#forgetFbcIfDenied();
   }
 
   /** The touchpoint's click ids, once: on the first event after it was captured, then never again for it. */

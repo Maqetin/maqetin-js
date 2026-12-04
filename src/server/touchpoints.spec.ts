@@ -166,20 +166,32 @@ describe('touchpointCookies', () => {
     expect(out.anonymousId).toBeUndefined();
   });
 
-  it('keeps an mq_tp that holds the same click ids and is not older than 90 days, with its time', () => {
+  it('writes again an mq_tp that holds the same click ids, with its time and the rest of its life', () => {
     const DAY = 24 * 60 * 60 * 1_000;
     const mqTp = (clickIds: Record<string, string>, t: number) =>
       encodeTouchpoint({ clickIds, capturedAtMs: t });
-    const writes = (cookie: string) =>
+    const run = (cookie: string) =>
       touchpointCookies({
         ...base,
         url: 'https://example.com/?gclid=g1&fbclid=F1',
         cookieHeader: `mq_aid=a_1; _fbc=fb.1.1.F1; mq_tp=${cookie}`,
-      }).writes.map((w) => w.name);
-    expect(writes(mqTp({ fbclid: 'F1', gclid: 'g1' }, NOW - 89 * DAY))).toEqual([]);
-    expect(writes(mqTp({ gclid: 'g1' }, NOW - DAY))).toEqual(['mq_tp']);
-    expect(writes(mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW - 91 * DAY))).toEqual(['mq_tp']);
-    expect(writes(mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW + 2 * DAY))).toEqual(['mq_tp']);
+      });
+    // the page may have written it (a capped script cookie): the server writes it again, keeping its capture time
+    const same = run(mqTp({ fbclid: 'F1', gclid: 'g1' }, NOW - 89 * DAY));
+    expect(same.writes.map((w) => w.name)).toEqual(['mq_tp']);
+    expect(decodeTouchpoint(same.writes[0]?.value)?.capturedAtMs).toBe(NOW - 89 * DAY);
+    expect(same.setCookies[0]).toContain(`Max-Age=${DAY / 1_000}`);
+    // other ids, too old or a time in the future: a new capture
+    for (const cookie of [
+      mqTp({ gclid: 'g1' }, NOW - DAY),
+      mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW - 91 * DAY),
+      mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW + 2 * DAY),
+    ]) {
+      const out = run(cookie);
+      expect(out.writes.map((w) => w.name)).toEqual(['mq_tp']);
+      expect(decodeTouchpoint(out.writes[0]?.value)?.capturedAtMs).toBe(NOW);
+      expect(out.setCookies[0]).toContain('Max-Age=7776000');
+    }
   });
 
   it('overwrites a garbage mq_tp when the URL has click ids', () => {

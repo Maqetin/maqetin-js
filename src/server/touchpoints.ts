@@ -143,8 +143,11 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
   if (!allowed) return out;
 
   const domain = cookieDomain(input.domain);
-  const write = (name: string, value: string) =>
+  const maxAge: Record<string, number> = {};
+  const write = (name: string, value: string, maxAgeSeconds?: number) => {
     out.writes.push({ name, value, ...(domain === undefined ? {} : { domain }) });
+    if (maxAgeSeconds !== undefined) maxAge[name] = maxAgeSeconds;
+  };
   const cookies = parseCookies(input.cookieHeader);
 
   const kept = cookies[MQ_AID];
@@ -158,11 +161,14 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
     }
   }
 
-  // `mq_tp` takes the latest click ids; one that holds them already keeps its capture time and is not written again
+  // `mq_tp` takes the latest click ids. One that holds them already keeps its capture time and the rest of its life, and
+  // is written again from here so a cookie the page wrote (capped in some browsers) becomes a server cookie
   if (clickIds !== undefined) {
     const kept = decodeTouchpoint(cookies[MQ_TP]);
-    if (!(isFresh(kept, input.nowMs) && sameClickIds(kept.clickIds, clickIds)))
-      write(MQ_TP, encodeTouchpoint({ clickIds, capturedAtMs: input.nowMs }));
+    if (isFresh(kept, input.nowMs) && sameClickIds(kept.clickIds, clickIds)) {
+      const left = Math.floor((kept.capturedAtMs + MQ_TP_MAX_AGE * 1000 - input.nowMs) / 1000);
+      if (left > 0) write(MQ_TP, encodeTouchpoint(kept), left);
+    } else write(MQ_TP, encodeTouchpoint({ clickIds, capturedAtMs: input.nowMs }));
     const fbclid = clickIds.fbclid;
     if (fbclid !== undefined && isCookieValue(fbclid) && parsed !== undefined) {
       const stored = cookies[FBC];
@@ -176,7 +182,7 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
 
   out.setCookies = out.writes.map((w) =>
     serializeCookie(w.name, w.value, {
-      maxAgeSeconds: MAX_AGE[w.name] as number,
+      maxAgeSeconds: maxAge[w.name] ?? (MAX_AGE[w.name] as number),
       ...(w.domain === undefined ? {} : { domain: w.domain }),
       secure: true,
     }),
