@@ -1,0 +1,326 @@
+{
+  "description": "capture: the click identifiers and UTM parameters an SDK reads from a landing URL, as the campaign it sends on the first event of a touchpoint (null: nothing is sent). cookieHelper: what the server helper (touchpoints.fromRequest) writes. mq_tp is shown decoded as valueDecoded because its encoding is not decided yet.",
+  "capture": {
+    "cases": [
+      {
+        "name": "a Google click id",
+        "url": "https://example.com/pricing?gclid=Cj0KCQjw_AbC-123",
+        "expect": {
+          "campaign": {
+            "clickIds": {
+              "gclid": "Cj0KCQjw_AbC-123"
+            }
+          }
+        }
+      },
+      {
+        "name": "a click id and the five UTM parameters; utm_campaign is the campaign name",
+        "url": "https://example.com/?utm_source=google&utm_medium=cpc&utm_campaign=spring&utm_term=crm&utm_content=ad_1&fbclid=IwAR0_Ab-C",
+        "expect": {
+          "campaign": {
+            "source": "google",
+            "medium": "cpc",
+            "name": "spring",
+            "term": "crm",
+            "content": "ad_1",
+            "clickIds": {
+              "fbclid": "IwAR0_Ab-C"
+            }
+          }
+        }
+      },
+      {
+        "name": "a value is stored as received, case and all",
+        "url": "https://example.com/?fbclid=IwAR0_AbCdEf",
+        "expect": {
+          "campaign": {
+            "clickIds": {
+              "fbclid": "IwAR0_AbCdEf"
+            }
+          }
+        }
+      },
+      {
+        "name": "ScCid keeps its capital letters",
+        "url": "https://example.com/?ScCid=sc-123",
+        "expect": {
+          "campaign": {
+            "clickIds": {
+              "ScCid": "sc-123"
+            }
+          }
+        }
+      },
+      {
+        "name": "several click ids from several platforms",
+        "url": "https://example.com/?gclid=g1&msclkid=m1&ttclid=t1&li_fat_id=l1",
+        "expect": {
+          "campaign": {
+            "clickIds": {
+              "gclid": "g1",
+              "msclkid": "m1",
+              "ttclid": "t1",
+              "li_fat_id": "l1"
+            }
+          }
+        }
+      },
+      {
+        "name": "a name in the wrong case captures nothing",
+        "url": "https://example.com/?GCLID=g1",
+        "expect": {
+          "campaign": null
+        }
+      },
+      {
+        "name": "a parameter that is not on the list is ignored, and the listed one is kept",
+        "url": "https://example.com/?utm_id=1&igshid=2&gclid=g1",
+        "expect": {
+          "campaign": {
+            "clickIds": {
+              "gclid": "g1"
+            }
+          }
+        }
+      },
+      {
+        "name": "a click id in the fragment is not read",
+        "url": "https://example.com/?x=1#gclid=g1",
+        "expect": {
+          "campaign": null
+        }
+      },
+      {
+        "name": "an empty value is not a click id",
+        "url": "https://example.com/?gclid=",
+        "expect": {
+          "campaign": null
+        }
+      },
+      {
+        "name": "a URL without parameters",
+        "url": "https://example.com/pricing",
+        "expect": {
+          "campaign": null
+        }
+      }
+    ]
+  },
+  "cookieHelper": {
+    "cookies": {
+      "mq_aid": {
+        "maxAgeSeconds": 34128000,
+        "sameSite": "Lax",
+        "secure": true,
+        "httpOnly": false
+      },
+      "mq_tp": {
+        "maxAgeSeconds": 7776000,
+        "sameSite": "Lax",
+        "secure": true,
+        "httpOnly": false
+      },
+      "_fbc": {
+        "maxAgeSeconds": 7776000,
+        "sameSite": "Lax",
+        "secure": true,
+        "httpOnly": false
+      }
+    },
+    "cases": [
+      {
+        "name": "ad storage denied: nothing is written",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "adStorage": "denied",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": []
+        }
+      },
+      {
+        "name": "ad storage not decided: nothing is written",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "adStorage": "unset",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": []
+        }
+      },
+      {
+        "name": "no consent object and no opt-out jurisdiction: nothing is written",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": []
+        }
+      },
+      {
+        "name": "ad storage granted, first visit: mq_aid and the click ids",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "adStorage": "granted",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            },
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "gclid": "g1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "ad storage granted, mq_aid already there: only the click ids are written",
+        "input": {
+          "url": "https://example.com/?gclid=g2",
+          "cookies": {
+            "mq_aid": "anon_existing",
+            "mq_tp": "old"
+          },
+          "adStorage": "granted",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "gclid": "g2"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "a jurisdiction that is opt-out writes without a consent object",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "jurisdiction": "opt-out",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            },
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "gclid": "g1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "a Meta click id with no _fbc yet: _fbc is written as fb.<subdomainIndex>.<creationTimeMs>.<fbclid>, and the domain is set",
+        "input": {
+          "url": "https://www.example.com/?fbclid=IwAR0abc",
+          "cookies": {
+            "mq_aid": "anon_existing"
+          },
+          "adStorage": "granted",
+          "domain": "example.com",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "fbclid": "IwAR0abc"
+              },
+              "domain": "example.com"
+            },
+            {
+              "name": "_fbc",
+              "value": "fb.1.1792749600000.IwAR0abc",
+              "domain": "example.com"
+            }
+          ]
+        }
+      },
+      {
+        "name": "_fbc already holds this fbclid: it is not rewritten",
+        "input": {
+          "url": "https://example.com/?fbclid=IwAR0abc",
+          "cookies": {
+            "mq_aid": "anon_existing",
+            "_fbc": "fb.1.1700000000000.IwAR0abc"
+          },
+          "adStorage": "granted",
+          "domain": "example.com",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "fbclid": "IwAR0abc"
+              },
+              "domain": "example.com"
+            }
+          ]
+        }
+      },
+      {
+        "name": "_fbc holds another fbclid: it is rewritten with the new one",
+        "input": {
+          "url": "https://example.com/?fbclid=IwAR0abc",
+          "cookies": {
+            "mq_aid": "anon_existing",
+            "_fbc": "fb.1.1700000000000.OLDCLICK"
+          },
+          "adStorage": "granted",
+          "domain": "example.com",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "fbclid": "IwAR0abc"
+              },
+              "domain": "example.com"
+            },
+            {
+              "name": "_fbc",
+              "value": "fb.1.1792749600000.IwAR0abc",
+              "domain": "example.com"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
