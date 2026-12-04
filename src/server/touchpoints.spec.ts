@@ -17,6 +17,7 @@ interface HelperCase {
   input: {
     url: string;
     cookies: Record<string, string>;
+    analytics?: 'granted' | 'denied' | 'unset';
     adStorage?: 'granted' | 'denied' | 'unset';
     jurisdiction?: 'opt-in' | 'opt-out';
     domain?: string;
@@ -50,6 +51,7 @@ function run(input: HelperCase['input']) {
   return touchpointCookies({
     url: input.url,
     cookieHeader: cookieHeader(input.cookies),
+    analytics: input.analytics,
     adStorage: input.adStorage,
     jurisdiction: input.jurisdiction,
     domain: input.domain,
@@ -417,6 +419,33 @@ describe('MaqetinServer touchpoints.fromRequest', () => {
   });
 });
 
+describe('touchpointCookies: a consent value that is not a known answer counts as denied', () => {
+  const names = (consent: { analytics?: unknown; adStorage?: unknown }) =>
+    touchpointCookies({
+      url: 'https://example.com/?gclid=g1',
+      cookieHeader: null,
+      analytics: consent.analytics as never,
+      adStorage: consent.adStorage as never,
+      jurisdiction: 'opt-out',
+      nowMs: NOW,
+      newAnonymousId: () => 'a_new',
+    }).writes.map((w) => w.name);
+
+  it.each([[false], ['no'], ['Denied'], [null], [0], [{}]])(
+    'analytics %j in an opt-out jurisdiction writes no mq_aid',
+    (bad) => {
+      expect(names({ analytics: bad, adStorage: 'granted' })).toEqual(['mq_tp']);
+    },
+  );
+
+  it.each([[false], ['no'], [null]])(
+    'adStorage %j in an opt-out jurisdiction writes no mq_tp',
+    (bad) => {
+      expect(names({ analytics: 'granted', adStorage: bad })).toEqual(['mq_aid']);
+    },
+  );
+});
+
 describe('touchpointCookies: analytics consent keeps mq_aid, ad storage keeps the click ids', () => {
   const at = (input: {
     analytics?: 'granted' | 'denied' | 'unset';
@@ -507,7 +536,7 @@ describe('MaqetinServer touchpoints.fromRequest: analytics consent', () => {
       consent: { analytics: 'granted', adStorage: 'denied' },
       send: true,
     });
-    await mq.flush();
+    expect(await mq.flush()).toEqual({ flushed: 1, dropped: 0 });
     const item = (f.sent[0] as { batch: Array<{ context: Record<string, unknown> }> }).batch[0];
     expect(item?.context).not.toHaveProperty('campaign');
   });

@@ -136,6 +136,12 @@ function subdomainIndex(host: string): number {
 
 type Choice = 'granted' | 'denied' | 'unset' | undefined;
 
+/** A known answer as given; anything else a caller passes (`false`, `null`, `'no'`) counts as `denied`. */
+function choiceOf(value: unknown): Choice {
+  if (value === undefined) return undefined;
+  return value === 'granted' || value === 'denied' || value === 'unset' ? value : 'denied';
+}
+
 function allows(choice: Choice, jurisdiction: TouchpointInput['jurisdiction']): boolean {
   return choice === 'granted' || (jurisdiction === 'opt-out' && choice !== 'denied');
 }
@@ -153,11 +159,14 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
     ...(landing === undefined ? {} : { campaign: landing }),
     ...(clickIds === undefined ? {} : { clickIds }),
     ...(parsed === undefined ? {} : { parsed }),
-    adAllowed: allows(input.adStorage, input.jurisdiction),
+    adAllowed: allows(choiceOf(input.adStorage), input.jurisdiction),
     writes: [],
     setCookies: [],
   };
-  const analytics = allows(input.analytics ?? input.adStorage, input.jurisdiction);
+  const analytics = allows(
+    choiceOf(input.analytics) ?? choiceOf(input.adStorage),
+    input.jurisdiction,
+  );
   if (!analytics && !out.adAllowed) return out;
 
   const domain = cookieDomain(input.domain);
