@@ -318,6 +318,15 @@ describe('MaqetinServer touchpoints.fromRequest', () => {
     expect(out.setCookies.map((c) => c.split('=', 1)[0])).toEqual(['mq_aid']);
   });
 
+  it('writes nothing in an opt-out jurisdiction once the visitor denied', () => {
+    const out = server(eventsFetch().fetch).touchpoints.fromRequest(
+      request('https://example.com/?gclid=g1'),
+      { jurisdiction: 'opt-out', consent: { adStorage: 'denied' }, send: true },
+    );
+    expect(out.setCookies).toEqual([]);
+    expect(out.anonymousId).toBeUndefined();
+  });
+
   it('never throws: a request whose getters throw answers no cookies', () => {
     const mq = server(eventsFetch().fetch);
     const throwing = {

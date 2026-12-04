@@ -264,7 +264,7 @@ await mq.shutdown();
 
 Why on the server: Safari can cut a cookie written by a script to 24 hours on a tab opened from an ad, and deletes script-written storage after 7 days in which the visitor does not interact with the site. A first-party cookie set by your own server in a response is not capped. Set it there and the click id survives until the visitor signs up or buys, so the conversion can be traced to the ad.
 
-**Consent.** Nothing is written unless you pass `consent: { adStorage: 'granted' }` or `jurisdiction: 'opt-out'`. Without either, `setCookies` is empty, `anonymousId` is absent and nothing is sent. The click ids and campaign of the URL are still returned: reading the request URL stores nothing on the device. `jurisdiction: 'opt-out'` writes whatever `adStorage` says, so leave it off for a visitor who opted out.
+**Consent.** Nothing is written unless you pass `consent: { adStorage: 'granted' }`, or `jurisdiction: 'opt-out'` for a visitor who has not denied. `adStorage: 'denied'` always wins. Otherwise `setCookies` is empty, `anonymousId` is absent and nothing is sent. The click ids and campaign of the URL are still returned: reading the request URL stores nothing on the device.
 
 ```ts
 const { anonymousId, clickIds, campaign, setCookies } = mq.touchpoints.fromRequest(request, {

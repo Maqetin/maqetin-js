@@ -24,9 +24,9 @@ export interface TouchpointRequest {
 }
 
 export interface TouchpointOptions {
-  /** The visitor's choice for ad storage. Cookies are written only when `granted`, or in an opt-out jurisdiction. */
+  /** The visitor's choice for ad storage. Cookies are written when `granted`, or in an opt-out jurisdiction unless `denied`. */
   consent?: { adStorage?: 'granted' | 'denied' | 'unset' };
-  /** `opt-out` (for example most US states): cookies are written without a consent choice. Default `opt-in`. */
+  /** `opt-out` (for example most US states): cookies are written until the visitor denies. Default `opt-in`. */
   jurisdiction?: 'opt-in' | 'opt-out';
   /** The registrable domain (`example.com`) to share the cookies across subdomains. Default: host-only cookies. */
   domain?: string;
@@ -122,7 +122,7 @@ function subdomainIndex(host: string): number {
 
 /**
  * What the landing request carries and the cookies to answer with. Writes nothing unless ad storage is granted or the
- * jurisdiction is opt-out. Order of writes: `mq_aid`, `mq_tp`, `_fbc`.
+ * jurisdiction is opt-out and the visitor has not denied. Order of writes: `mq_aid`, `mq_tp`, `_fbc`.
  */
 export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
   const parsed = absoluteUrl(input.url);
@@ -135,7 +135,10 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
     writes: [],
     setCookies: [],
   };
-  if (input.adStorage !== 'granted' && input.jurisdiction !== 'opt-out') return out;
+  const allowed =
+    input.adStorage === 'granted' ||
+    (input.jurisdiction === 'opt-out' && input.adStorage !== 'denied');
+  if (!allowed) return out;
 
   const domain = cookieDomain(input.domain);
   const write = (name: string, value: string) =>
