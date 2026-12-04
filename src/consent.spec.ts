@@ -583,6 +583,53 @@ describe('consent', () => {
     expect(dev.storedIds()).toEqual([]);
   });
 
+  describe('ids an older version kept without a consent record', () => {
+    function legacy(): Device {
+      const dev = new Device('https://brand.example/');
+      dev.ls.set('maqetin.anonymousId', 'legacy-anon');
+      dev.ls.set('maqetin.userId', 'u_1');
+      dev.ls.set('maqetin.deviceId', 'legacy-device');
+      dev.cookies.set('mq_aid', 'legacy-anon');
+      return dev;
+    }
+
+    it.each([
+      [
+        "setConsent({ analytics: 'denied' })",
+        {},
+        (c: MaqetinClient) => c.setConsent({ analytics: 'denied' }),
+      ],
+      ['optOut()', {}, (c: MaqetinClient) => c.optOut()],
+      ['setChildDirected(true)', {}, (c: MaqetinClient) => c.setChildDirected(true)],
+      [
+        'the consent option says denied',
+        { consent: { analytics: 'denied' as const } },
+        () => undefined,
+      ],
+      ['childDirected: true at start', { childDirected: true }, () => undefined],
+      ['a stored record that says denied', 'denied' as const, () => undefined],
+    ])('are deleted, unread, by an explicit denial: %s', (_name, opts, act) => {
+      const dev = legacy();
+      if (opts === 'denied') dev.storeConsent('denied');
+      const { c } = dev.client(typeof opts === 'string' ? {} : opts);
+      act(c);
+      expect(dev.storedIds()).toEqual([]);
+      expect(dev.idReads()).toBe(0);
+    });
+
+    it('are kept while nothing is decided (required mode, unset)', () => {
+      const dev = legacy();
+      const { c } = dev.client();
+      c.setConsent({ v: 1 });
+      expect(dev.storedIds()).toEqual([
+        'maqetin.anonymousId',
+        'maqetin.deviceId',
+        'maqetin.userId',
+        'mq_aid',
+      ]);
+    });
+  });
+
   it('wipeLocalData in optOut mode deletes everything, then collects again under a new id', async () => {
     const dev = new Device('https://brand.example/');
     const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });

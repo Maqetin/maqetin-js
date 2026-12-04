@@ -69,7 +69,7 @@ mq.optIn();  // setConsent({ analytics: 'granted' })
 mq.optOut(); // setConsent({ analytics: 'denied' })
 ```
 
-- **Purposes.** `analytics`, `adStorage`, `adUserData`, `adPersonalization` and `push`, each `granted`, `denied` or `unset`. A purpose you leave out keeps its value. `unset` counts as `denied` in `required` mode and as allowed in `optOut` mode. The SDK keeps the record in `maqetin.consent` and merges the `consent` option over it at start; a start whose consent no longer allows what the last visit's did deletes the stored ids.
+- **Purposes.** `analytics`, `adStorage`, `adUserData`, `adPersonalization` and `push`, each `granted`, `denied` or `unset`. A purpose you leave out keeps its value. `unset` counts as `denied` in `required` mode and as allowed in `optOut` mode. The SDK keeps the record in `maqetin.consent` and merges the `consent` option over it at start; a start whose consent no longer allows what the last visit's did deletes the stored ids. So does an explicit denial (`analytics` denied, or child-directed) at start or later, even of ids an older version kept before it asked for consent; `unset` deletes nothing.
 - **What each one gates.** `analytics`: everything. `adStorage`: the click ids of the landing URL (`gclid`, `fbclid`, `msclkid` and the others) and `userAgentData`. The other three only travel in the snapshot, for the server to respect.
 - **Every event carries the snapshot** in `context.consent`: the five purposes, `gpc`, `childDirected`, `v` and `ts` (when `setConsent` was last called). It goes even with `disableAutoCollection: true`.
 - **A grant** reads the ids from the device (or makes new ones), and sends the view of the current page when page views are on.
@@ -167,7 +167,7 @@ Tell your users about these fields in your privacy notice. Set `disableAutoColle
 
 Every read and write the client makes on the visitor's device, with the version that started it. None of them asks the browser for a permission. The server entry runs in Node and touches no visitor's device. Each release's README holds the table for that version.
 
-Before `analytics` consent (in `required` mode, or after a withdrawal) the client reads and writes only `maqetin.consent`. Every other row below waits for consent, except the deletions a withdrawal and `wipeLocalData()` make.
+Before `analytics` consent (in `required` mode, or after a withdrawal) the client reads and writes only `maqetin.consent`. Every other row below waits for consent, except the deletions a withdrawal, an explicit denial and `wipeLocalData()` make.
 
 | Since | What | Read or write | When | Why | How to stop it |
 |---|---|---|---|---|---|

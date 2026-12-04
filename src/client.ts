@@ -351,8 +351,9 @@ export class MaqetinClient {
     if (this.#analyticsAllowed()) {
       this.#start();
       this.#viewThisPage();
-    } else if (this.#allows(stored, false)) {
-      // consent the last visit had is gone (withdrawn in the consent tool, or a child-directed start): so are its ids
+    } else if (this.#allows(stored, false) || this.#refused() || stored.analytics === 'denied') {
+      // consent the last visit had is gone, or the visitor said no: ids kept before (an older version kept them without
+      // asking) go too. A visitor with nothing decided keeps them until the consent tool answers.
       this.#forgetStoredIds();
     }
     if (this.#pageViews) this.#watchPages();
@@ -552,7 +553,12 @@ export class MaqetinClient {
       if (ad && !this.#adCollecting) this.#startAds();
       else if (!ad && this.#adCollecting) this.#stopAds();
       this.#reportHidden();
-    }
+    } else if (this.#refused()) this.#forgetStoredIds();
+  }
+
+  /** An explicit no: `analytics` denied, or a child-directed visitor. */
+  #refused(): boolean {
+    return this.#consent.analytics === 'denied' || this.#childDirected;
   }
 
   /** Consent is here: the ids from the device (or new ones), the identified user, and the touchpoint. Not once closed. */
