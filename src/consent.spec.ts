@@ -913,6 +913,15 @@ describe('where the anonymous id lives', () => {
     expect(dev.cookies.has('_fbc')).toBe(false);
   });
 
+  it('a location with no hostname: the scopes come from the page address', () => {
+    const dev = new Device('https://www.brand.example/');
+    dev.cookies.set('mq_aid', 'a1', 'brand.example');
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    vi.stubGlobal('location', { href: dev.href });
+    c.optOut();
+    expect(dev.cookies.has('mq_aid')).toBe(false);
+  });
+
   it('a cookie the SDK cannot replace (another path) is reported, once the write is read back', async () => {
     const dev = new Device('https://brand.example/');
     dev.cookies.set('mq_aid', 'path-aid', undefined, '/shop');

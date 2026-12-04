@@ -63,7 +63,7 @@ export function documentCookies(domain: string | undefined): CookieJar | undefin
     remove(name) {
       const isSecure = secure();
       write(serializeCookie(name, '', { maxAgeSeconds: 0, secure: isSecure }));
-      const host = g.location?.hostname;
+      const host = g.location?.hostname ?? g.location?.href?.match(/^https?:\/\/([^/?#:@]+)/)?.[1];
       const scopes = new Set(typeof host === 'string' ? parentDomains(host.toLowerCase()) : []);
       if (domain !== undefined) scopes.add(domain.replace(/^\./, '').toLowerCase());
       for (const scope of scopes)
