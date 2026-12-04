@@ -503,6 +503,26 @@ describe('consent', () => {
     expect(dev.invalid).toEqual([]);
   });
 
+  it.each([
+    ['a date alone', { ts: '2026-01-01' }, { ts: '2026-01-01T00:00:00.000Z' }],
+    ['an offset', { ts: '2026-01-01T12:00:00+02:00' }, { ts: '2026-01-01T10:00:00.000Z' }],
+    ['a year past 9999', { ts: '+275760-09-13T00:00:00.000Z' }, {}],
+    ['no date', { ts: 'yesterday' }, {}],
+    ['a version that is text', { v: '3' }, {}],
+    ['a negative version', { v: -1 }, {}],
+    ['a version with a fraction', { v: 1.5 }, {}],
+  ])('a stored record with %s goes in RFC 3339 or not at all', async (_name, extra, want) => {
+    const dev = new Device('https://brand.example/');
+    dev.ls.set('maqetin.consent', JSON.stringify({ analytics: 'granted', ...extra }));
+    const { c } = dev.client({ autoPageViews: false });
+    c.track('x');
+    await c.flush();
+    const consent = dev.tracks('x')[0]?.context?.consent;
+    expect(consent?.ts).toBe((want as { ts?: string }).ts);
+    expect(consent).not.toHaveProperty('v');
+    expect(dev.invalid).toEqual([]);
+  });
+
   it('the init consent option is merged over the stored record', async () => {
     const dev = new Device('https://brand.example/');
     dev.storeConsent('denied', 'granted');

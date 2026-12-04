@@ -69,6 +69,15 @@ export function mergeConsent(base: ConsentRecord, input: Partial<ConsentInput>):
   return out;
 }
 
+/** A stored time as RFC 3339 in UTC, or nothing when it is no time or its year has more than four digits. */
+function timestamp(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) return undefined;
+  const iso = new Date(ms).toISOString();
+  return /^\d{4}-/.test(iso) ? iso : undefined;
+}
+
 /** The stored record, or all `unset` when there is none or it cannot be read. */
 export function readConsent(json: string | null): ConsentRecord {
   if (json === null) return unsetConsent();
@@ -76,8 +85,8 @@ export function readConsent(json: string | null): ConsentRecord {
     const parsed: unknown = JSON.parse(json);
     if (typeof parsed !== 'object' || parsed === null) return unsetConsent();
     const record = mergeConsent(unsetConsent(), parsed as Partial<ConsentInput>);
-    const ts = (parsed as { ts?: unknown }).ts;
-    if (typeof ts === 'string' && !Number.isNaN(Date.parse(ts))) record.ts = ts;
+    const ts = timestamp((parsed as { ts?: unknown }).ts);
+    if (ts !== undefined) record.ts = ts;
     return record;
   } catch {
     return unsetConsent();
