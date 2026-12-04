@@ -321,6 +321,7 @@ const { anonymousId, clickIds, campaign, setCookies } = mq.touchpoints.fromReque
 - `request` is a Web `Request`, or any object with an absolute `url` and `headers.get(name)`. A URL that is not absolute `http(s)` is read as having no click ids.
 - `send: true` queues a `page.viewed` for `anonymousId`: the page's `url`, `path` and `referrer` without query or fragment, the `User-Agent`, and the campaign with its click ids. It is sent with the rest of the queue, so `flush()` in a serverless handler as usual. The web client also sends a `page.viewed` when it starts (`autoPageViews`, default true), so a page that runs both records the landing twice: use `send: true` only where the web SDK does not run, or turn one off.
 - It never throws: a request it cannot read answers `{ setCookies: [] }`.
+- Give the web client the same `cookieDomain` as the `domain` you pass here, so both write the cookies in one scope.
 
 | Cookie | Value | Lifetime | Attributes | Written when |
 |---|---|---|---|---|

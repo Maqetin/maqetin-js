@@ -45,7 +45,7 @@ interface Globals {
     cookie?: string;
     addEventListener?: (type: string, listener: () => void) => void;
   };
-  location?: { href?: string };
+  location?: { href?: string; hostname?: string; protocol?: string };
   console?: { warn?: (...args: unknown[]) => void };
   history?: Record<string, unknown>;
   AbortController?: new () => { signal: unknown; abort(): void };

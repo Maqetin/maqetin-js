@@ -6,8 +6,20 @@ export interface CookieJar {
   get(name: string): string | undefined;
   /** Writes a script cookie; false when the browser did not keep it (cookies blocked). */
   set(name: string, value: string, maxAgeSeconds: number): boolean;
-  /** Expires the host-only cookie and the one on `domain`, without reading any cookie first. */
+  /**
+   * Expires the cookie in every scope this page may have set it in: host-only, the host and each parent domain (not a
+   * bare top-level domain), and `domain`. It reads no cookie first.
+   */
   remove(name: string): void;
+}
+
+const HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+
+/** The host and each of its parent domains down to two labels; none for an IP address or a single-label host. */
+function parentDomains(host: string): string[] {
+  if (!HOST.test(host) || /^[\d.]+$/.test(host)) return [];
+  const labels = host.split('.');
+  return labels.slice(0, -1).map((_, i) => labels.slice(i).join('.'));
 }
 
 /** The cookie layer of a web page, or nothing outside one. It touches `document.cookie` only when called. */
@@ -30,6 +42,8 @@ export function documentCookies(domain: string | undefined): CookieJar | undefin
     }
   };
   const secure = (): boolean => {
+    const protocol = g.location?.protocol;
+    if (typeof protocol === 'string') return protocol === 'https:';
     const href = g.location?.href;
     return typeof href === 'string' && href.startsWith('https:');
   };
@@ -47,9 +61,13 @@ export function documentCookies(domain: string | undefined): CookieJar | undefin
       return read()?.[name] === value;
     },
     remove(name) {
-      write(serializeCookie(name, '', { maxAgeSeconds: 0, secure: secure() }));
-      if (domain !== undefined)
-        write(serializeCookie(name, '', { maxAgeSeconds: 0, secure: secure(), domain }));
+      const isSecure = secure();
+      write(serializeCookie(name, '', { maxAgeSeconds: 0, secure: isSecure }));
+      const host = g.location?.hostname;
+      const scopes = new Set(typeof host === 'string' ? parentDomains(host.toLowerCase()) : []);
+      if (domain !== undefined) scopes.add(domain.replace(/^\./, '').toLowerCase());
+      for (const scope of scopes)
+        write(serializeCookie(name, '', { maxAgeSeconds: 0, secure: isSecure, domain: scope }));
     },
   };
 }

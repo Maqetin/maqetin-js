@@ -55,6 +55,45 @@ const machine = JSON.parse(
 ) as { states: State[]; transitions: Transition[] };
 
 /**
+ * A browser's cookies: one per name, scope (host-only, or a `Domain`) and path, listed oldest first as `document.cookie`
+ * lists them. `get` is the first one a script reads. `set` without a domain is a host-only cookie, as a server sets it.
+ */
+class Jar {
+  readonly entries: Array<{ name: string; domain?: string; path: string; value: string }> = [];
+
+  #find(name: string, domain: string | undefined, path: string) {
+    return this.entries.findIndex((e) => e.name === name && e.domain === domain && e.path === path);
+  }
+
+  get(name: string): string | undefined {
+    return this.entries.find((e) => e.name === name)?.value;
+  }
+
+  has(name: string): boolean {
+    return this.entries.some((e) => e.name === name);
+  }
+
+  get size(): number {
+    return this.entries.length;
+  }
+
+  set(name: string, value: string, domain?: string, path = '/'): void {
+    const at = this.#find(name, domain, path);
+    if (at >= 0) (this.entries[at] as { value: string }).value = value;
+    else this.entries.push({ name, value, path, ...(domain === undefined ? {} : { domain }) });
+  }
+
+  delete(name: string, domain?: string, path = '/'): void {
+    const at = this.#find(name, domain, path);
+    if (at >= 0) this.entries.splice(at, 1);
+  }
+
+  header(): string {
+    return this.entries.map((e) => `${e.name}=${e.value}`).join('; ');
+  }
+}
+
+/**
  * A browser for one test: `localStorage` and `document.cookie` that log every read and write, a page URL, `navigator`
  * and a gateway that checks every batch against the wire schema. A second client on the same Device is a page reload.
  */
@@ -63,7 +102,7 @@ const devices: Device[] = [];
 class Device {
   readonly ls = new Map<string, string>();
   readonly lsLog: Array<{ op: 'get' | 'set' | 'remove'; key: string }> = [];
-  readonly cookies = new Map<string, string>();
+  readonly cookies = new Jar();
   readonly cookieLog: Array<{ op: 'read' } | { op: 'write'; cookie: string }> = [];
   readonly sent: Item[] = [];
   readonly invalid: unknown[] = [];
@@ -94,6 +133,12 @@ class Device {
         dev.hrefReads += 1;
         return dev.href;
       },
+      get hostname() {
+        return new URL(dev.href).hostname;
+      },
+      get protocol() {
+        return new URL(dev.href).protocol;
+      },
     });
     vi.stubGlobal(
       'localStorage',
@@ -121,7 +166,7 @@ class Device {
       addEventListener: () => undefined,
       get cookie() {
         dev.cookieLog.push({ op: 'read' });
-        return [...dev.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+        return dev.cookies.header();
       },
       set cookie(cookie: string) {
         dev.cookieLog.push({ op: 'write', cookie });
@@ -129,9 +174,17 @@ class Device {
         const [pair = '', ...attrs] = cookie.split(';').map((p) => p.trim());
         const at = pair.indexOf('=');
         const maxAge = attrs.find((a) => a.startsWith('Max-Age='));
+        const domain = attrs
+          .find((a) => a.startsWith('Domain='))
+          ?.slice(7)
+          .replace(/^\./, '')
+          .toLowerCase();
+        const host = new URL(dev.href).hostname;
+        // a browser refuses a Domain the page's host is not within
+        if (domain !== undefined && domain !== host && !host.endsWith(`.${domain}`)) return;
         if (maxAge !== undefined && Number(maxAge.slice(8)) <= 0)
-          dev.cookies.delete(pair.slice(0, at));
-        else dev.cookies.set(pair.slice(0, at), pair.slice(at + 1));
+          dev.cookies.delete(pair.slice(0, at), domain);
+        else dev.cookies.set(pair.slice(0, at), pair.slice(at + 1), domain);
       },
     });
   }
@@ -433,21 +486,23 @@ describe('consent', () => {
     expect(dev.storedIds()).toEqual([]);
   });
 
-  it('a withdrawal expires the cookies on the host and on cookieDomain', () => {
+  it('a withdrawal expires the cookies host-only, on the host and its parents, and on cookieDomain', () => {
     const dev = new Device('https://www.brand.example/?gclid=g1');
     const { c } = dev.client({ consentMode: 'optOut', cookieDomain: 'brand.example' });
     expect(dev.cookies.has('mq_aid')).toBe(true);
+    const from = dev.cookieLog.length;
     c.optOut();
     const expired = dev.cookieLog
+      .slice(from)
       .filter((e) => e.op === 'write')
-      .map((e) => (e as { cookie: string }).cookie)
-      .filter((cookie) => /Max-Age=0\b/.test(cookie));
-    expect(expired).toEqual([
-      'mq_aid=; Max-Age=0; Path=/; SameSite=Lax; Secure',
-      'mq_aid=; Max-Age=0; Path=/; Domain=brand.example; SameSite=Lax; Secure',
-      'mq_tp=; Max-Age=0; Path=/; SameSite=Lax; Secure',
-      'mq_tp=; Max-Age=0; Path=/; Domain=brand.example; SameSite=Lax; Secure',
-    ]);
+      .map((e) => (e as { cookie: string }).cookie);
+    expect(expired).toEqual(
+      ['mq_aid', 'mq_tp'].flatMap((name) => [
+        `${name}=; Max-Age=0; Path=/; SameSite=Lax; Secure`,
+        `${name}=; Max-Age=0; Path=/; Domain=www.brand.example; SameSite=Lax; Secure`,
+        `${name}=; Max-Age=0; Path=/; Domain=brand.example; SameSite=Lax; Secure`,
+      ]),
+    );
   });
 
   it('setChildDirected(true) is a withdrawal: nothing is kept and nothing goes', async () => {
@@ -754,6 +809,62 @@ describe('where the anonymous id lives', () => {
     dev.ls.set('maqetin.anonymousId', 'ls-id');
     expect(await anonymousIdOf(dev)).toBe('ls-id');
     expect(dev.cookies.get('mq_aid')).toBe('ls-id');
+  });
+
+  it.each([
+    ['the server on brand.example, the client host-only', 'brand.example', undefined],
+    ['the server host-only, the client on brand.example', undefined, 'brand.example'],
+  ])(
+    'cookie scopes differ (%s): reset() and a withdrawal still hold',
+    async (_name, serverDomain, cookieDomain) => {
+      const dev = new Device('https://www.brand.example/');
+      dev.cookies.set('mq_aid', 'srv-aid-1', serverDomain);
+      dev.cookies.set('mq_tp', `gclid=srv&t=${NOW.getTime()}`, serverDomain);
+      const opts = { consentMode: 'optOut' as const, autoPageViews: false, cookieDomain };
+      const first = dev.client(opts);
+      first.c.track('before');
+      first.c.reset();
+      first.c.track('after');
+      await first.c.flush();
+      const after = dev.tracks('after')[0]?.anonymousId;
+      expect(dev.tracks('before')[0]?.anonymousId).toBe('srv-aid-1');
+      expect(after).not.toBe('srv-aid-1');
+      expect(dev.cookies.entries.filter((e) => e.name === 'mq_aid')).toHaveLength(1);
+      expect(first.onError).not.toHaveBeenCalled();
+
+      const reload = dev.client(opts);
+      reload.c.track('reload');
+      await reload.c.flush();
+      expect(dev.tracks('reload')[0]?.anonymousId).toBe(after);
+
+      reload.c.optOut();
+      expect(dev.cookies.size).toBe(0);
+    },
+  );
+
+  it('a withdrawal expires a cookie on any parent domain of the host, without cookieDomain', () => {
+    const dev = new Device('https://shop.eu.brand.example/');
+    dev.cookies.set('mq_aid', 'a1', 'brand.example');
+    dev.cookies.set('mq_aid', 'a2', 'eu.brand.example');
+    dev.cookies.set('mq_tp', `gclid=g&t=${NOW.getTime()}`, 'shop.eu.brand.example');
+    dev.cookies.set('mq_tp', `gclid=g&t=${NOW.getTime()}`);
+    const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    c.optOut();
+    expect(dev.cookies.entries).toEqual([]);
+  });
+
+  it('a cookie the SDK cannot replace (another path) is reported, once the write is read back', async () => {
+    const dev = new Device('https://brand.example/');
+    dev.cookies.set('mq_aid', 'path-aid', undefined, '/shop');
+    const { c, onError } = dev.client({ consentMode: 'optOut', autoPageViews: false });
+    c.reset();
+    expect(onError.mock.calls.map((call) => call[0])).toEqual([
+      expect.objectContaining({
+        kind: 'invalid_call',
+        message: expect.stringContaining('cookieDomain'),
+        dropped: 0,
+      }),
+    ]);
   });
 
   it('a storage the host passes turns the cookie layer off', async () => {

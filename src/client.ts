@@ -278,6 +278,8 @@ export class MaqetinClient {
   /** The user the host gave no first token for: their calls go without one until a token or another user comes. */
   #noTokenFor: string | undefined;
   #closed = false;
+  /** A cookie a write could not replace, reported once the call that wrote it is done. */
+  #hidden: string | undefined;
   #wake = signal();
 
   constructor(options: ClientOptions) {
@@ -548,6 +550,7 @@ export class MaqetinClient {
       const ad = this.#adAllowed();
       if (ad && !this.#adCollecting) this.#startAds();
       else if (!ad && this.#adCollecting) this.#stopAds();
+      this.#reportHidden();
     }
   }
 
@@ -559,6 +562,7 @@ export class MaqetinClient {
     this.#keepAnonymousId(this.#anonymousId);
     this.#userId = storedUserId(this.#storage);
     if (this.#adAllowed()) this.#startAds();
+    this.#reportHidden();
   }
 
   /** Consent is withdrawn: what is queued is dropped, the user and the token are forgotten, the stored ids deleted. */
@@ -613,7 +617,32 @@ export class MaqetinClient {
   #keepAnonymousId(id: string): void {
     if (read(this.#storage, ANONYMOUS_ID_KEY) !== id) write(this.#storage, ANONYMOUS_ID_KEY, id);
     if (this.#cookies !== undefined && this.#cookies.get(MQ_AID) !== id)
-      this.#cookies.set(MQ_AID, id, MQ_AID_MAX_AGE);
+      this.#setCookie(MQ_AID, id, MQ_AID_MAX_AGE);
+  }
+
+  /**
+   * Writes a cookie after expiring it in every scope, so one a server set on another domain cannot shadow it. One still
+   * read back with another value (a cookie on another path) is reported by `#reportHidden`.
+   */
+  #setCookie(name: string, value: string, maxAgeSeconds: number): void {
+    const cookies = this.#cookies;
+    if (cookies === undefined) return;
+    cookies.remove(name);
+    cookies.set(name, value, maxAgeSeconds);
+    const back = cookies.get(name);
+    if (back !== undefined && back !== value) this.#hidden = name;
+  }
+
+  /** Reports a cookie `#setCookie` could not replace; called once the state is settled. */
+  #reportHidden(): void {
+    const name = this.#hidden;
+    this.#hidden = undefined;
+    if (name !== undefined)
+      this.#report({
+        kind: 'invalid_call',
+        message: `another ${name} cookie (another domain or path) hides the one the SDK wrote: give cookieDomain the domain your server sets its cookies on`,
+        dropped: 0,
+      });
   }
 
   #device(): string {
@@ -652,7 +681,7 @@ export class MaqetinClient {
     if (read(this.#storage, TOUCHPOINT_KEY) !== value) write(this.#storage, TOUCHPOINT_KEY, value);
     if (this.#cookies !== undefined && !(cookie && sameClickIds(cookie.clickIds, tp.clickIds))) {
       const left = Math.floor((tp.capturedAtMs + TOUCHPOINT_MAX_AGE_MS - now) / 1_000);
-      if (left > 0) this.#cookies.set(MQ_TP, value, left);
+      if (left > 0) this.#setCookie(MQ_TP, value, left);
     }
   }
 
@@ -704,6 +733,7 @@ export class MaqetinClient {
     this.#anonymousId = uuid();
     remove(this.#storage, USER_ID_KEY);
     this.#keepAnonymousId(this.#anonymousId);
+    this.#reportHidden();
   }
 
   /** The `device` item that tells the server this browser no longer belongs to the user or to the old anonymous id. */
