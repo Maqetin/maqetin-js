@@ -28,18 +28,25 @@ export interface TouchpointRequest {
 }
 
 export interface TouchpointOptions {
-  /** The visitor's choice for ad storage. Cookies are written when `granted`, or in an opt-out jurisdiction unless `denied`. */
-  consent?: { adStorage?: 'granted' | 'denied' | 'unset' };
+  /**
+   * The visitor's choices. A purpose allows its cookies when `granted`, or in an opt-out jurisdiction unless `denied`.
+   * `analytics` keeps `mq_aid` (and allows `send`); `adStorage` keeps `mq_tp` and `_fbc`. Without `analytics`, `mq_aid`
+   * follows `adStorage`.
+   */
+  consent?: {
+    analytics?: 'granted' | 'denied' | 'unset';
+    adStorage?: 'granted' | 'denied' | 'unset';
+  };
   /** `opt-out` (for example most US states): cookies are written until the visitor denies. Default `opt-in`. */
   jurisdiction?: 'opt-in' | 'opt-out';
   /** The registrable domain (`example.com`) to share the cookies across subdomains. Default: host-only cookies. */
   domain?: string;
-  /** Also queue the touchpoint as a `page.viewed` for the visitor. Only when cookies may be written. */
+  /** Also queue the touchpoint as a `page.viewed` for the visitor. Only with analytics consent; click ids only with ad storage. */
   send?: boolean;
 }
 
 export interface TouchpointResult {
-  /** The visitor's `mq_aid`, kept or new. Absent when cookies may not be written. */
+  /** The visitor's `mq_aid`, kept or new. Absent without analytics consent. */
   anonymousId?: string;
   /** The click ids of the request URL. Reading the URL stores nothing, so they are returned without consent too. */
   clickIds?: ClickIds;
@@ -52,6 +59,7 @@ export interface TouchpointResult {
 export interface TouchpointInput {
   url: string;
   cookieHeader: string | null;
+  analytics?: 'granted' | 'denied' | 'unset' | undefined;
   adStorage?: 'granted' | 'denied' | 'unset' | undefined;
   jurisdiction?: 'opt-in' | 'opt-out' | undefined;
   domain?: string | undefined;
@@ -69,6 +77,8 @@ export interface TouchpointCookies {
   anonymousId?: string;
   campaign?: Landing;
   clickIds?: ClickIds;
+  /** Whether ad storage allows the click ids to be kept and sent. */
+  adAllowed: boolean;
   writes: CookieWrite[];
   setCookies: string[];
   /** The request URL when it is absolute http(s). */
@@ -124,9 +134,22 @@ function subdomainIndex(host: string): number {
   return Math.max(0, host.split('.').length - 1);
 }
 
+type Choice = 'granted' | 'denied' | 'unset' | undefined;
+
+/** A known answer as given; anything else a caller passes (`false`, `null`, `'no'`) counts as `denied`. */
+function choiceOf(value: unknown): Choice {
+  if (value === undefined) return undefined;
+  return value === 'granted' || value === 'denied' || value === 'unset' ? value : 'denied';
+}
+
+function allows(choice: Choice, jurisdiction: TouchpointInput['jurisdiction']): boolean {
+  return choice === 'granted' || (jurisdiction === 'opt-out' && choice !== 'denied');
+}
+
 /**
- * What the landing request carries and the cookies to answer with. Writes nothing unless ad storage is granted or the
- * jurisdiction is opt-out and the visitor has not denied. Order of writes: `mq_aid`, `mq_tp`, `_fbc`.
+ * What the landing request carries and the cookies to answer with. `mq_aid` needs analytics consent (ad storage when
+ * `analytics` is not given); `mq_tp` and `_fbc` need ad storage. A purpose is allowed when granted, or in an opt-out
+ * jurisdiction unless denied. Order of writes: `mq_aid`, `mq_tp`, `_fbc`.
  */
 export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
   const parsed = absoluteUrl(input.url);
@@ -136,13 +159,15 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
     ...(landing === undefined ? {} : { campaign: landing }),
     ...(clickIds === undefined ? {} : { clickIds }),
     ...(parsed === undefined ? {} : { parsed }),
+    adAllowed: allows(choiceOf(input.adStorage), input.jurisdiction),
     writes: [],
     setCookies: [],
   };
-  const allowed =
-    input.adStorage === 'granted' ||
-    (input.jurisdiction === 'opt-out' && input.adStorage !== 'denied');
-  if (!allowed) return out;
+  const analytics = allows(
+    choiceOf(input.analytics) ?? choiceOf(input.adStorage),
+    input.jurisdiction,
+  );
+  if (!analytics && !out.adAllowed) return out;
 
   const domain = cookieDomain(input.domain);
   const maxAge: Record<string, number> = {};
@@ -153,9 +178,9 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
   const cookies = parseCookies(input.cookieHeader);
 
   const kept = cookies[MQ_AID];
-  if (validId(kept)) {
+  if (analytics && validId(kept)) {
     out.anonymousId = kept;
-  } else {
+  } else if (analytics) {
     const fresh = input.newAnonymousId();
     if (validId(fresh)) {
       out.anonymousId = fresh;
@@ -165,7 +190,7 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
 
   // `mq_tp` takes the latest click ids. One that holds them already keeps its capture time and the rest of its life, and
   // is written again from here so a cookie the page wrote (capped in some browsers) becomes a server cookie
-  if (clickIds !== undefined) {
+  if (clickIds !== undefined && out.adAllowed) {
     const kept = decodeTouchpoint(cookies[MQ_TP]);
     // a capture time ahead of this server's clock is not kept: the cookie would outlive the 90 days
     if (
