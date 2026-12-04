@@ -30,16 +30,22 @@ interface Globals {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
   crypto?: { randomUUID?: () => string; getRandomValues?: (a: Uint8Array) => Uint8Array };
-  navigator?: { userAgent?: string; language?: string };
+  navigator?: {
+    userAgent?: string;
+    language?: string;
+    globalPrivacyControl?: unknown;
+    userAgentData?: unknown;
+  };
   window?: unknown;
   addEventListener?: (type: string, listener: () => void) => void;
   document?: {
     visibilityState?: string;
     title?: string;
     referrer?: string;
+    cookie?: string;
     addEventListener?: (type: string, listener: () => void) => void;
   };
-  location?: { href?: string };
+  location?: { href?: string; hostname?: string; protocol?: string };
   console?: { warn?: (...args: unknown[]) => void };
   history?: Record<string, unknown>;
   AbortController?: new () => { signal: unknown; abort(): void };

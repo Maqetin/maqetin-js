@@ -21,7 +21,21 @@ import {
 import { trackProblem } from '../track.js';
 import type { MaqetinError } from '../types.js';
 import { SDK_NAME, SDK_VERSION } from '../version.js';
+import {
+  absoluteUrl,
+  type TouchpointOptions,
+  type TouchpointRequest,
+  type TouchpointResult,
+  touchpointCookies,
+} from './touchpoints.js';
 
+export type {
+  ClickIds,
+  Landing,
+  TouchpointOptions,
+  TouchpointRequest,
+  TouchpointResult,
+} from './touchpoints.js';
 export type { MaqetinError };
 export { SDK_VERSION };
 
@@ -149,6 +163,8 @@ const IDEMPOTENCY_KEY = /^[A-Za-z0-9_.:-]{1,100}$/;
 const MAX_MESSAGE_ID = 64;
 const CONTEXT_LIMITS = { locale: 35, timezone: 64 } as const;
 const MAX_USER_AGENT = 512;
+/** The caps the gateway puts on a page's `url`, `path` and `referrer`. */
+const PAGE_CAP = { url: 768, path: 256, referrer: 512 } as const;
 const UNAUTHORIZED_HINT =
   'Check that the secret key is right, active and has the events:write scope';
 
@@ -168,6 +184,14 @@ function invalid(message: string): MaqetinRequestError {
  */
 export class MaqetinServer {
   readonly messages: { send(message: OutboundMessage & SendOptions): Promise<SendResult> };
+  /**
+   * `fromRequest(request, options)` reads the click ids and UTM parameters of a landing request and answers the
+   * first-party cookies to set (`mq_aid`, `mq_tp`, `_fbc`). Writes nothing unless `consent.adStorage` is `granted` or
+   * the jurisdiction is `opt-out`. With `send: true` it also queues a `page.viewed` for the visitor. Never throws.
+   */
+  readonly touchpoints: {
+    fromRequest(request: TouchpointRequest, options?: TouchpointOptions): TouchpointResult;
+  };
   readonly #key: string;
   readonly #endpoint: string;
   readonly #fetch: ServerFetchLike;
@@ -210,6 +234,7 @@ export class MaqetinServer {
     if (!Number.isInteger(this.#timeoutMs) || this.#timeoutMs < 1)
       throw new Error('maqetin-js/server: requestTimeoutMs must be an integer >= 1');
     this.messages = { send: (message) => awaited(() => this.#send(message)) };
+    this.touchpoints = { fromRequest: (request, options) => this.#fromRequest(request, options) };
 
     const eventsEndpoint = options.eventsEndpoint ?? DEFAULT_INGEST_ENDPOINT;
     if (typeof eventsEndpoint !== 'string' || !/^https?:\/\//.test(eventsEndpoint))
@@ -337,22 +362,97 @@ export class MaqetinServer {
     });
   }
 
+  #fromRequest(request: unknown, options: unknown): TouchpointResult {
+    try {
+      const req = request as TouchpointRequest;
+      const opts = (
+        typeof options === 'object' && options !== null ? options : {}
+      ) as TouchpointOptions;
+      const header = (name: string): string | null => {
+        const v = req.headers.get(name);
+        return typeof v === 'string' ? v : null;
+      };
+      const nowMs = Date.now();
+      const tp = touchpointCookies({
+        url: req.url,
+        cookieHeader: header('cookie'),
+        adStorage: opts.consent?.adStorage,
+        jurisdiction: opts.jurisdiction,
+        domain: opts.domain,
+        nowMs,
+        newAnonymousId: uuid,
+      });
+      if (opts.send === true && tp.anonymousId !== undefined && tp.parsed !== undefined) {
+        const page = tp.parsed.origin + tp.parsed.pathname;
+        const referrer = absoluteUrl(header('referer'));
+        const userAgent = header('user-agent');
+        const campaign =
+          tp.campaign === undefined
+            ? undefined
+            : {
+                ...tp.campaign,
+                ...(tp.clickIds === undefined
+                  ? {}
+                  : { capturedAt: new Date(tp.capturedAtMs ?? nowMs).toISOString() }),
+              };
+        const queued = this.#safeBuild(
+          'track',
+          {
+            anonymousId: tp.anonymousId,
+            event: 'page.viewed',
+            properties: {
+              url: page.slice(0, PAGE_CAP.url),
+              path: tp.parsed.pathname.slice(0, PAGE_CAP.path),
+              ...(referrer === undefined
+                ? {}
+                : { referrer: (referrer.origin + referrer.pathname).slice(0, PAGE_CAP.referrer) }),
+            },
+            timestamp: new Date(nowMs),
+            ...(userAgent === null ? {} : { context: { userAgent } }),
+          },
+          campaign === undefined ? undefined : { campaign },
+        );
+        if (typeof queued === 'string') this.#refuse(queued);
+        else this.#enqueue(queued);
+      }
+      return {
+        ...(tp.anonymousId === undefined ? {} : { anonymousId: tp.anonymousId }),
+        ...(tp.clickIds === undefined ? {} : { clickIds: tp.clickIds }),
+        ...(tp.campaign === undefined ? {} : { campaign: tp.campaign }),
+        setCookies: tp.setCookies,
+      };
+    } catch {
+      return { setCookies: [] };
+    }
+  }
+
   #queueCall(type: 'identify' | 'track', call: unknown): boolean {
     const queued = this.#safeBuild(type, call);
     return typeof queued === 'string' ? this.#refuse(queued) : this.#enqueue(queued);
   }
 
   /** `#build`, but a getter or a Proxy that throws is a refused call, never an exception. */
-  #safeBuild(type: 'identify' | 'track', call: unknown): QueuedCall | string {
+  #safeBuild(
+    type: 'identify' | 'track',
+    call: unknown,
+    sdkContext?: Record<string, unknown>,
+  ): QueuedCall | string {
     try {
-      return this.#build(type, call);
+      return this.#build(type, call, sdkContext);
     } catch {
       return `${type} could not be read (a property threw)`;
     }
   }
 
-  /** The call as it goes on the wire, serialized once, or why it is refused. */
-  #build(type: 'identify' | 'track', call: unknown): QueuedCall | string {
+  /**
+   * The call as it goes on the wire, serialized once, or why it is refused. `sdkContext` is context only the SDK itself
+   * fills (the touchpoint's `campaign`); a caller's `context` never reaches it.
+   */
+  #build(
+    type: 'identify' | 'track',
+    call: unknown,
+    sdkContext?: Record<string, unknown>,
+  ): QueuedCall | string {
     if (!isPlainObject(call)) return `${type} needs an object`;
     const c = call as Record<string, unknown>;
     const traits = c.traits ?? {};
@@ -389,7 +489,7 @@ export class MaqetinServer {
       ...(type === 'identify' ? { traits } : { event: c.event, properties }),
       timestamp: ((c.timestamp as Date | undefined) ?? new Date()).toISOString(),
       channel: 'node',
-      context,
+      context: sdkContext === undefined ? context : { ...context, ...sdkContext },
     };
     let json: string;
     try {

@@ -1,0 +1,190 @@
+{
+  "description": "states: what the SDK does while it is in a state, for one event. transitions: what a call does. A key that is absent is not decided by the plan. unset behaves as denied.",
+  "states": [
+    {
+      "name": "required mode, analytics unset: the state at first launch",
+      "consentMode": "required",
+      "analytics": "unset",
+      "adStorage": "unset",
+      "childDirected": false,
+      "expect": {
+        "stores_identifier": false,
+        "reads_click_ids": false,
+        "queues_event": false,
+        "sends_event": false,
+        "may_store_consent_record": true,
+        "may_fetch_config": true
+      }
+    },
+    {
+      "name": "required mode, analytics denied",
+      "consentMode": "required",
+      "analytics": "denied",
+      "adStorage": "unset",
+      "childDirected": false,
+      "expect": {
+        "stores_identifier": false,
+        "reads_click_ids": false,
+        "queues_event": false,
+        "sends_event": false,
+        "may_store_consent_record": true,
+        "may_fetch_config": true
+      }
+    },
+    {
+      "name": "required mode, analytics granted, ad storage unset",
+      "consentMode": "required",
+      "analytics": "granted",
+      "adStorage": "unset",
+      "childDirected": false,
+      "expect": {
+        "stores_identifier": true,
+        "queues_event": true,
+        "sends_event": true,
+        "reads_click_ids": false
+      }
+    },
+    {
+      "name": "required mode, analytics granted, ad storage granted",
+      "consentMode": "required",
+      "analytics": "granted",
+      "adStorage": "granted",
+      "childDirected": false,
+      "expect": {
+        "stores_identifier": true,
+        "queues_event": true,
+        "sends_event": true,
+        "reads_click_ids": true
+      }
+    },
+    {
+      "name": "optOut mode, nothing denied yet: the SDK collects",
+      "consentMode": "optOut",
+      "analytics": "unset",
+      "adStorage": "unset",
+      "childDirected": false,
+      "expect": {
+        "stores_identifier": true,
+        "queues_event": true,
+        "sends_event": true
+      }
+    },
+    {
+      "name": "optOut mode, analytics denied",
+      "consentMode": "optOut",
+      "analytics": "denied",
+      "adStorage": "unset",
+      "childDirected": false,
+      "expect": {
+        "stores_identifier": false,
+        "reads_click_ids": false,
+        "queues_event": false,
+        "sends_event": false,
+        "may_store_consent_record": true,
+        "may_fetch_config": true
+      }
+    },
+    {
+      "name": "child-directed mode, everything granted: no persistent id, no click id, nothing that carries an identifier",
+      "consentMode": "required",
+      "analytics": "granted",
+      "adStorage": "granted",
+      "childDirected": true,
+      "expect": {
+        "stores_identifier": false,
+        "reads_click_ids": false,
+        "sends_identifier": false
+      }
+    }
+  ],
+  "transitions": [
+    {
+      "name": "a grant is withdrawn with setConsent: stop, delete the unsent queue and the stored ids",
+      "consentMode": "required",
+      "from": {
+        "analytics": "granted"
+      },
+      "do": "setConsent({ analytics: 'denied' })",
+      "to": {
+        "analytics": "denied"
+      },
+      "expect": {
+        "stops_collecting": true,
+        "deletes_unsent_queue": true,
+        "deletes_stored_ids": true
+      }
+    },
+    {
+      "name": "a grant is withdrawn with optOut(): the same as setConsent denied",
+      "consentMode": "required",
+      "from": {
+        "analytics": "granted"
+      },
+      "do": "optOut()",
+      "to": {
+        "analytics": "denied"
+      },
+      "expect": {
+        "stops_collecting": true,
+        "deletes_unsent_queue": true,
+        "deletes_stored_ids": true
+      }
+    },
+    {
+      "name": "optOut mode, the host denies: stop, delete the unsent queue and the stored ids",
+      "consentMode": "optOut",
+      "from": {
+        "analytics": "unset"
+      },
+      "do": "setConsent({ analytics: 'denied' })",
+      "to": {
+        "analytics": "denied"
+      },
+      "expect": {
+        "stops_collecting": true,
+        "deletes_unsent_queue": true,
+        "deletes_stored_ids": true
+      }
+    },
+    {
+      "name": "a grant arrives after a denial with optIn(): collecting starts",
+      "consentMode": "required",
+      "from": {
+        "analytics": "denied"
+      },
+      "do": "optIn()",
+      "to": {
+        "analytics": "granted"
+      },
+      "expect": {
+        "starts_collecting": true
+      }
+    },
+    {
+      "name": "wipeLocalData deletes every SDK file, key and queue entry",
+      "consentMode": "required",
+      "from": {
+        "analytics": "granted"
+      },
+      "do": "wipeLocalData()",
+      "expect": {
+        "deletes_unsent_queue": true,
+        "deletes_stored_ids": true,
+        "deletes_consent_record": true
+      }
+    },
+    {
+      "name": "reset gives a new anonymous id, forgets the user and sends a detach for the device",
+      "consentMode": "required",
+      "from": {
+        "analytics": "granted"
+      },
+      "do": "reset()",
+      "expect": {
+        "new_anonymous_id": true,
+        "forgets_user": true,
+        "sends_detach": true
+      }
+    }
+  ]
+}

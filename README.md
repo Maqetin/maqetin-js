@@ -25,9 +25,15 @@ This client keeps one person at a time: the one `identify` named last, with thei
 import { MaqetinClient } from '@maqetin/sdk-js';
 
 const mq = new MaqetinClient({ publicKey: 'mq_live_…' });
+
+// Nothing but the consent record is stored, read or sent until the visitor consents. Call this from your consent tool's callback.
+mq.setConsent({ analytics: 'granted' });
+
 mq.identify('u_42', { email: 'ada@example.com', firstName: 'Ada' });
 mq.track('checkout.completed', { total: 12.5 });
 ```
+
+Where the law lets you collect until the visitor objects, start with `consentMode: 'optOut'` instead and call `mq.optOut()` when they do. Without either, the client sends nothing ([Consent](#consent)).
 
 > **Required: call `reset()` when a user logs out.**
 >
@@ -38,7 +44,7 @@ mq.track('checkout.completed', { total: 12.5 });
 > }
 > ```
 >
-> The SDK keeps the identified user in the browser's storage, so the user stays identified after a page load. It also keeps the anonymous id that the user's earlier visits are linked to. `reset()` forgets the user and starts a new anonymous id. If your site does not call it, the next person who uses the same browser is tracked as the previous user: their events go on the previous user's profile, and can start journeys that email the previous user.
+> The SDK keeps the identified user in the browser's storage, so the user stays identified after a page load. It also keeps the anonymous id that the user's earlier visits are linked to. `reset()` forgets the user and starts a new anonymous id. On a web page it first sends a `detach` item for this browser that names the previous user. If your site does not call it, the next person who uses the same browser is tracked as the previous user: their events go on the previous user's profile, and can start journeys that email the previous user.
 
 The client refuses a secret key. Calls are batched to `https://in.maqetin.com/v1/batch` and retried on 5xx, 429 and network errors. Set `endpoint` to use another host, or to send through your own domain ([Send from your own domain](#send-from-your-own-domain)).
 
@@ -47,6 +53,50 @@ The client refuses a secret key. Calls are batched to `https://in.maqetin.com/v1
 - **One bad call never costs its batch.** A call is refused alone, and reported to `onError`, when it holds a value JSON cannot hold (a cycle, a `BigInt`), when it is over 32 KiB as JSON, when a typed trait has the wrong type (`phone`, `firstName`, `lastName`, `plan`, `country` are strings; `createdAt` is a `Date` or an ISO date-time in UTC), or when `timestamp` is not a valid `Date`. Batches stay under 100 calls and about 480 KB.
 - **A call is fixed when you make it.** Changing the `properties` object after `track` does not change the event.
 - **Queued calls are sent when the page closes or goes to the background** (`pagehide` and `visibilitychange`).
+
+### Consent
+
+The client starts in `consentMode: 'required'`: until `analytics` is granted it stores no id, reads no cookie and no query string, and queues and sends nothing. It reads one thing before consent: its own consent record (`maqetin.consent`). In `consentMode: 'optOut'` it collects until `analytics` is denied; use it only where the law allows.
+
+**Where consent comes from.** Maqetin shows no consent banner. Your consent tool (the banner or consent platform your site already runs) asks the visitor, and your page passes the answer to the SDK in one of three ways:
+
+1. From the tool's change callback, whenever the visitor answers or changes their mind: `setConsent`, below.
+2. At start, when the page already knows the answer: the `consent` option.
+3. On later visits, from the SDK's own record: after the first answer the SDK keeps it in `maqetin.consent`, so the next page load collects without waiting for the tool.
+
+```ts
+// onConsentChange and choice stand for your consent tool's own callback and answer
+onConsentChange((choice) => {
+  mq.setConsent({
+    analytics: choice.analytics ? 'granted' : 'denied',
+    adStorage: choice.advertising ? 'granted' : 'denied',
+  });
+});
+```
+
+If you forget this wiring, the client sends nothing. It reports each call it refuses to `onError` with kind `consent`, or with one console warning when you pass no `onError`.
+
+```ts
+const mq = new MaqetinClient({
+  publicKey: 'mq_live_…',
+  consent: { analytics: 'granted' }, // what your consent tool holds now, if you have it at start
+});
+
+mq.setConsent({ analytics: 'granted', adStorage: 'denied', v: 3 }); // v: the version of your consent text
+mq.optIn();  // setConsent({ analytics: 'granted' })
+mq.optOut(); // setConsent({ analytics: 'denied' })
+```
+
+- **Purposes.** `analytics`, `adStorage`, `adUserData`, `adPersonalization` and `push`, each `granted`, `denied` or `unset`. A purpose you leave out keeps its value. `unset` counts as `denied` in `required` mode and as allowed in `optOut` mode. The SDK keeps the record in `maqetin.consent` and merges the `consent` option over it at start; a start whose consent no longer allows what the last visit's did deletes the stored ids. So does an explicit denial (`analytics` denied, or child-directed) at start or later, even of ids an older version kept before it asked for consent. A visitor who never decided keeps them.
+- **What each one gates.** `analytics`: everything. `adStorage`: the click ids of the landing URL (`gclid`, `fbclid`, `msclkid` and the others) and `userAgentData`. The other three only travel in the snapshot, for the server to respect.
+- **Every event carries the snapshot** in `context.consent`: the five purposes, `gpc`, `childDirected`, `v` and `ts`: when the answer was given. A new answer, through `setConsent` or the `consent` option, gets the time it reached the SDK; the same answer again (a consent tool that calls back on every page load) keeps its first time, so Maqetin keeps one consent record per answer. It goes even with `disableAutoCollection: true`.
+- **A grant** reads the ids from the device (or makes new ones), and sends the view of the current page when page views are on.
+- **A withdrawal** (`analytics` denied, `optOut()`, or `setChildDirected(true)`) drops the calls not yet sent, reported once to `onError`, forgets the user and the identity token, and deletes the stored ids, the touchpoint and the `mq_aid` and `mq_tp` cookies. It keeps the consent record. `_fbc` goes only when `adStorage` is denied (or by `wipeLocalData()`): an ad platform's own script may have set it under its own grant. The next grant starts a new anonymous id.
+- **Calls without consent** (`identify`, `track`, `page`, `setIdentityToken`) return `false` and are reported to `onError` with kind `consent`. The automatic page view is dropped without a report.
+- **`childDirected: true`** (or `setChildDirected(true)`) for a child-directed site or audience: the SDK stores no id and sends nothing, whatever the consent. Every event must name a person, so there is nothing it could send. Pass it at every start: it is not stored.
+- **`wipeLocalData()`** deletes everything the SDK keeps on the device: the queued calls, the ids, the touchpoint, the cookies and the consent record. Consent is `unset` again.
+- **`reset()`** on a web page sends a `device` item with `action: 'detach'` for this browser, naming the previous user, before it forgets them.
+- **Global Privacy Control** is reported, not obeyed. The SDK reads `navigator.globalPrivacyControl` into `context.consent.gpc`. The signal covers sale, sharing and targeted advertising, not a site's own messaging analytics, so the SDK keeps collecting.
 
 ### When a batch is dropped
 
@@ -104,7 +154,7 @@ mq.setIdentityToken(newToken); // or give a new token yourself at any time
 
 ### Page views
 
-The client sends a page view (`page.viewed`) when it starts and when a single-page app moves to a new path (`pushState`, `replaceState`, back and forward). A change of the query string or the fragment alone is not a new page. Set `autoPageViews: false` to send them yourself:
+The client sends a page view (`page.viewed`) when it starts (or, before consent, when consent comes) and when a single-page app moves to a new path (`pushState`, `replaceState`, back and forward). A change of the query string or the fragment alone is not a new page. Set `autoPageViews: false` to send them yourself:
 
 ```ts
 mq.page();                        // the current page
@@ -117,7 +167,7 @@ Two things to know: the first view is sent when the client starts, so if you loa
 
 ### What the SDK collects
 
-Tell your users about these fields in your privacy notice. Set `disableAutoCollection: true` to leave them out of `context`. Two still go out: `anonymousId`, which every call carries, and the page, which page views carry in their properties until you set `autoPageViews: false`.
+Tell your users about these fields in your privacy notice. Set `disableAutoCollection: true` to leave them out of `context`. Three still go out: `anonymousId`, which every call carries, the page, which page views carry in their properties until you set `autoPageViews: false`, and the consent snapshot.
 
 | Field | What it holds |
 |---|---|
@@ -127,25 +177,39 @@ Tell your users about these fields in your privacy notice. Set `disableAutoColle
 | `page.url`, `page.path`, `page.referrer` | The address of the page and of the page before it, **without the query string or the fragment** (they can hold tokens, reset links and email addresses) |
 | `page.title` | The page title as your page sets it. If your titles hold a name, so does this field |
 | `campaign` | The `utm_source`, `utm_medium`, `utm_campaign`, `utm_term` and `utm_content` of the address, only when it has them |
+| `campaign.clickIds`, `campaign.capturedAt` | With `adStorage` consent: the ad click ids of the landing address (`gclid`, `fbclid`, `msclkid` and the others) and when they were captured. Sent once per touchpoint, on the first `track` (or page view) after it, never on an `identify`, and kept for 90 days at most |
+| `consent` | The consent snapshot: the five purposes, `gpc`, `childDirected`, and the text version `v` and time `ts` you gave |
+| `userAgentData` | With `adStorage` consent, where the browser has it: the browser `brands`, `mobile` and `platform` (low-entropy client hints only) |
 
 ### What the SDK reads and writes on the device
 
 Every read and write the client makes on the visitor's device, with the version that started it. None of them asks the browser for a permission. The server entry runs in Node and touches no visitor's device. Each release's README holds the table for that version.
 
+Before `analytics` consent (in `required` mode, or after a withdrawal) the client reads and writes only `maqetin.consent`. Every other row below waits for consent, except the deletions a withdrawal, an explicit denial and `wipeLocalData()` make.
+
 | Since | What | Read or write | When | Why | How to stop it |
 |---|---|---|---|---|---|
-| 0.1.0 | `localStorage` key `maqetin.anonymousId` | Read and write | When the client starts; written again by `reset()` | Links a visitor's events before and after they sign in | `storage: memoryStorage()`: the id lasts until the page closes |
-| 0.1.0 | `localStorage` key `maqetin.userId` | Read, write and remove | Read when the client starts, written by `identify`, removed by `reset()` | Keeps the visitor identified after a page load | `storage: memoryStorage()`: the visitor is identified on that page only |
-| 0.1.0 | `localStorage` key `maqetin.deviceId` | Read and write | Read when the client starts, to learn whether the page may use storage; then read with each call, and written the first time | `context.deviceId`: tells one browser of a person from another | `disableAutoCollection: true` stops it with each call; `storage: memoryStorage()` stops the read at start as well |
+| 0.5.0 | `localStorage` key `maqetin.consent` | Read, write and remove | Read when the client starts, also to learn whether the page may use storage; written by `setConsent`, `optIn` and `optOut`; removed by `wipeLocalData()` | Keeps the visitor's consent answer and the version of your consent text | `storage: memoryStorage()`: the answer lasts until the page closes |
+| 0.1.0 | `localStorage` key `maqetin.anonymousId` | Read, write and remove | When consent is there (at start, or when it comes); written again by `reset()`; removed on withdrawal and by `wipeLocalData()` | Links a visitor's events before and after they sign in | `storage: memoryStorage()`: the id lasts until the page closes |
+| 0.5.0 | Cookie `mq_aid` (first-party, 395 days, `SameSite=Lax`, `Secure` on https, `Domain` from `cookieDomain`) | Read, write and remove | Read when consent is there; written when it does not already hold the anonymous id, and by `reset()`; expired before each write, on withdrawal, on an explicit denial and by `wipeLocalData()`, in every scope (host-only, the host and each parent domain, `cookieDomain`) | The anonymous id. A `mq_aid` your server set wins over `localStorage` and is never rewritten: Safari keeps a server-set cookie longer than script storage | `storage: memoryStorage()` (any `storage` you pass turns the cookies off) |
+| 0.1.0 | `localStorage` key `maqetin.userId` | Read, write and remove | Read when consent is there, written by `identify`, removed by `reset()`, on withdrawal and by `wipeLocalData()` | Keeps the visitor identified after a page load | `storage: memoryStorage()`: the visitor is identified on that page only |
+| 0.1.0 | `localStorage` key `maqetin.deviceId` | Read, write and remove | Read with the first call after consent (and by `reset()`), written the first time; removed on withdrawal and by `wipeLocalData()` | `context.deviceId` and the `detach` of `reset()`: tells one browser of a person from another | `disableAutoCollection: true` (`reset()` on a web page still reads it); `storage: memoryStorage()` |
+| 0.5.0 | `localStorage` key `maqetin.touchpoint` | Read, write and remove | With `adStorage` consent: when consent is there; removed when it is older than 90 days, when `adStorage` or `analytics` is withdrawn, and by `wipeLocalData()` | The click ids of the touchpoint and when they were captured | No `adStorage` consent, or `disableAutoCollection: true` |
+| 0.5.0 | Cookie `mq_tp` (first-party, 90 days from the capture, same attributes as `mq_aid`) | Read, write and remove | With `adStorage` consent: read when consent is there; written when it does not hold the click ids of the touchpoint; expired as `mq_aid` is, and when `adStorage` is withdrawn | The click ids of the touchpoint. A `mq_tp` your server set is used on a page without click ids, and is never rewritten while it holds them | No `adStorage` consent, `disableAutoCollection: true`, or a `storage` you pass |
+| 0.5.0 | Cookie `_fbc` (Meta's click cookie, set by the server helper or Meta's own script) | Remove | Expired, without being read, in the scopes `mq_aid` is: when `adStorage` is denied (at start or by a consent call), and by `wipeLocalData()` | The web SDK never reads or writes it; an ad storage denial deletes it. An `analytics` answer alone leaves it | A `storage` you pass |
+| 0.5.0 | `localStorage` key `maqetin.touchpointSent` | Read, write and remove | With `adStorage` consent, with each call while a touchpoint is kept; written when its click ids are sent | Sends the click ids once per touchpoint, not with every event | As `maqetin.touchpoint` |
 | 0.1.0 | Time zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`) | Read | With each call | `context.timezone`, kept on the person's profile | `disableAutoCollection: true` |
 | 0.1.0 | Language (`navigator.language`) | Read | With each call | `context.locale`, kept on the person's profile | `disableAutoCollection: true` |
 | 0.1.0 | User agent (`navigator.userAgent`) | Read | With each call | `context.userAgent` | `disableAutoCollection: true` |
-| 0.1.0 | Page address (`location.href`) | Read | With each call, and with each page view | `context.page`, `context.campaign` and the page view's properties. The query string and the fragment are dropped; only the `utm_*` values are taken from the query | `disableAutoCollection: true`, `autoPageViews: false`, and no `page()` call |
+| 0.1.0 | Page address (`location.href`) | Read | With each call, and with each page view | `context.page`, `context.campaign` and the page view's properties. The query string and the fragment are dropped; only the `utm_*` values are taken from the query, and the click ids with `adStorage` consent (0.5.0) | `disableAutoCollection: true`, `autoPageViews: false`, and no `page()` call |
+| 0.5.0 | Page host and scheme (`location.hostname`, `location.protocol`) | Read | When a cookie is written or expired, so also by the deletions a denial makes before consent | The host and its parent domains are the scopes a cookie is expired in; the scheme says whether a cookie is `Secure`. Nothing is sent | `storage: memoryStorage()` (any `storage` you pass turns the cookies off) |
 | 0.1.0 | Page address (`location.href`) | Read | When the client starts, only if `endpoint` is a path | Makes the full address of your endpoint; nothing is sent | Give `endpoint` as a full `https://` address |
 | 0.1.0 | Referring page (`document.referrer`) | Read | With each call, and with each page view | `context.page.referrer` and the page view's `referrer`, without the query string or the fragment | `disableAutoCollection: true`, `autoPageViews: false`, and no `page()` call |
 | 0.1.0 | Page title (`document.title`) | Read | With each call, and with each page view | `context.page.title` and the page view's `title` | `disableAutoCollection: true`, `autoPageViews: false`, and no `page()` call |
+| 0.5.0 | Global Privacy Control (`navigator.globalPrivacyControl`) | Read | With each call | `context.consent.gpc`; reported, not obeyed | None: it is part of the consent snapshot |
+| 0.5.0 | Client hints (`navigator.userAgentData`: `brands`, `mobile`, `platform`) | Read | With each call, with `adStorage` consent | `context.userAgentData` | No `adStorage` consent, or `disableAutoCollection: true` |
 
-If the browser refuses storage, the three ids last until the page closes. The client also listens for `pagehide`, `visibilitychange` and `popstate`, and wraps `history.pushState` and `history.replaceState`, to send queued calls before the page closes and to see a new path. These read only whether the page is hidden. The SDK sets no cookie.
+If the browser refuses `localStorage`, the anonymous id lives in the `mq_aid` cookie; if it refuses both, the ids last until the page closes. The client also listens for `pagehide`, `visibilitychange` and `popstate`, and wraps `history.pushState` and `history.replaceState`, to send queued calls before the page closes and to see a new path. These read only whether the page is hidden.
 
 ### Send from your own domain
 
@@ -257,6 +321,70 @@ await mq.shutdown();
 **Before the process stops.** `await mq.shutdown()` stops taking events, sends what is queued, and resolves within 10 seconds (`shutdown({ timeoutMs })`; keep it under your platform's grace period). It never rejects. It returns `{ flushed, dropped }`; what the gateway has not accepted by the deadline, queued or in flight, is dropped and reported. While `flush`, `shutdown`, `trackImmediate` or `messages.send` is pending, the SDK keeps the Node process alive through its retry waits.
 
 **Serverless.** A function can be frozen as soon as it returns, with events still queued. `await mq.flush()` before the handler returns; it also returns `{ flushed, dropped }`. A failing gateway can keep a batch retrying for up to `retryBudgetMs`, so give `flush({ timeoutMs })` a deadline below your function's timeout; what is still unsent then stays queued.
+
+### First-party cookie helper
+
+`mq.touchpoints.fromRequest(request, options)` runs on your server when a visitor lands. It reads the ad click ids (`gclid`, `fbclid`, `msclkid` and the others) and the UTM parameters of the request URL, reads the visitor's `mq_aid` cookie, and answers the `Set-Cookie` values that keep them on your own domain.
+
+Why on the server: Safari can cut a cookie written by a script to 24 hours on a tab opened from an ad, and deletes script-written storage after 7 days in which the visitor does not interact with the site. A first-party cookie set by your own server in a response is not capped. The server must really be yours: some browsers cap a cookie like script storage when the subdomain that set it points at another company's server through a CNAME record, or at an address in a different network than your site's. Set it there and the click id survives until the visitor signs up or buys, so the conversion can be traced to the ad.
+
+The web SDK reads these cookies and never rewrites one that holds the same value, so they keep the life your server gave them.
+
+**Consent.** Nothing is written unless you pass `consent: { adStorage: 'granted' }`, or `jurisdiction: 'opt-out'` for a visitor who has not denied. `adStorage: 'denied'` always wins. Otherwise `setCookies` is empty, `anonymousId` is absent and nothing is sent. The click ids and campaign of the URL are still returned: reading the request URL stores nothing on the device.
+
+```ts
+const { anonymousId, clickIds, campaign, setCookies } = mq.touchpoints.fromRequest(request, {
+  consent: { adStorage: 'granted' }, // or jurisdiction: 'opt-out'
+  domain: 'example.com', // share the cookies across subdomains; default: this host only
+  send: true, // also queue the visit as a `page.viewed`
+});
+```
+
+- `request` is a Web `Request`, or any object with an absolute `url` and `headers.get(name)`. A URL that is not absolute `http(s)` is read as having no click ids.
+- `send: true` queues a `page.viewed` for `anonymousId`: the page's `url`, `path` and `referrer` without query or fragment, the `User-Agent`, and the campaign with its click ids. It is sent with the rest of the queue, so `flush()` in a serverless handler as usual. The web client also sends a `page.viewed` when it starts (`autoPageViews`, default true), so a page that runs both records the landing twice: use `send: true` only where the web SDK does not run, or turn one off.
+- It never throws: a request it cannot read answers `{ setCookies: [] }`.
+- Give the web client the same `cookieDomain` as the `domain` you pass here, so both write the cookies in one scope. The web client reports a cookie it cannot replace (another scope it does not know, such as another path) to `onError` as `invalid_call`.
+
+| Cookie | Value | Lifetime | Attributes | Written when |
+|---|---|---|---|---|
+| `mq_aid` | The visitor's anonymous id | 395 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | It is absent or not valid |
+| `mq_tp` | The latest click ids and when they were captured, `gclid=…&t=<ms>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries click ids. If `mq_tp` already holds the same ones from the last 90 days, it is written again with their first capture time and the rest of its life, so a cookie the page wrote becomes one your server set |
+| `_fbc` | Meta's click cookie, `fb.<subdomain index>.<time ms>.<fbclid>` | 90 days | `Path=/; SameSite=Lax; Secure`, `Domain` when given | The URL carries an `fbclid` and `_fbc` is absent or holds another one |
+
+None is `HttpOnly`: the web SDK reads `mq_aid` and `mq_tp`. All are `Secure`, so a page served over plain `http:` (other than `localhost`) can neither read nor delete them. `_fbc` is for the ad platforms' own scripts and for conversion uploads.
+
+**Next.js middleware.** Run it on page navigations only, not on assets or API routes:
+
+```ts
+// middleware.ts
+import { NextResponse, type NextRequest } from 'next/server';
+import { MaqetinServer } from '@maqetin/sdk-js/server';
+
+const mq = new MaqetinServer({ secretKey: process.env.MAQETIN_SECRET_KEY! });
+
+export function middleware(request: NextRequest) {
+  const adStorage = request.cookies.get('consent_ads')?.value === 'yes' ? 'granted' : 'denied';
+  const { setCookies } = mq.touchpoints.fromRequest(request, { consent: { adStorage } });
+  const response = NextResponse.next();
+  for (const value of setCookies) response.headers.append('Set-Cookie', value);
+  return response;
+}
+
+export const config = { matcher: ['/((?!api|_next|.*\\..*).*)'] };
+```
+
+**Node and Express.** `req.url` is a path, so build the absolute URL first:
+
+```ts
+app.get(['/', '/pricing', '/landing/*'], (req, res, next) => {
+  const { setCookies } = mq.touchpoints.fromRequest(
+    { url: `${req.protocol}://${req.get('host')}${req.originalUrl}`, headers: { get: (name) => req.get(name) } },
+    { consent: { adStorage: hasAdConsent(req) ? 'granted' : 'denied' } },
+  );
+  for (const value of setCookies) res.append('Set-Cookie', value);
+  next();
+});
+```
 
 ## Server: messages out
 

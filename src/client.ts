@@ -1,19 +1,41 @@
 import {
+  type ConsentRecord,
+  consentProblem,
+  consentSnapshot,
+  isConsentMode,
+  mergeConsent,
+  readConsent,
+  sameConsent,
+  unsetConsent,
+  userAgentData,
+} from './consent.js';
+import {
   ANONYMOUS_ID_KEY,
   browserStorage,
+  CONSENT_KEY,
   collectContext,
+  DEVICE_ID_KEY,
   detectChannel,
   memoryStorage,
   persistentId,
   type StorageLike,
+  TOUCHPOINT_KEY,
+  TOUCHPOINT_SENT_KEY,
   USER_ID_KEY,
 } from './context.js';
+import { type CookieJar, documentCookies } from './cookies.js';
 import { DEFAULT_INGEST_ENDPOINT } from './endpoints.js';
 import { identifyProblem, isNonEmptyString } from './identify.js';
 import { MAX_CALL_BYTES, withinUserIdLength } from './limits.js';
 import { onNavigate } from './navigation.js';
 import { pageContext } from './page.js';
-import { EventQueue, type HoldDecision, type QueuedCall, type SendResult } from './queue.js';
+import {
+  EventQueue,
+  type HoldDecision,
+  type QueuedCall,
+  type QueueOptions,
+  type SendResult,
+} from './queue.js';
 
 type Held = Extract<SendResult, { kind: 'hold' }>;
 
@@ -34,9 +56,25 @@ import {
   readIdentityToken,
   TOKEN_REQUIRED,
 } from './token.js';
+import {
+  decodeTouchpoint,
+  encodeTouchpoint,
+  FBC,
+  isFresh,
+  landingFromUrl,
+  MQ_AID,
+  MQ_AID_MAX_AGE,
+  MQ_TP,
+  MQ_TP_MAX_AGE,
+  type StoredTouchpoint,
+  sameClickIds,
+} from './touchpoint.js';
 import { trackProblem } from './track.js';
 import type {
   Channel,
+  ConsentInput,
+  ConsentMode,
+  DeviceItem,
   EventContext,
   IdentityTokenReason,
   IdentityTokenRequest,
@@ -71,13 +109,41 @@ function signal(): { readonly promise: Promise<void>; fire(): void } {
 
 /** The user a stored id names, if it is one the gateway accepts; otherwise nobody (the visitor is anonymous). */
 function storedUserId(storage: StorageLike): string | undefined {
+  const stored = read(storage, USER_ID_KEY);
+  return isNonEmptyString(stored) && withinUserIdLength(stored) ? stored : undefined;
+}
+
+/** A stored value, or nothing when the storage refuses the read. */
+function read(storage: StorageLike, key: string): string | undefined {
   try {
-    const stored = storage.getItem(USER_ID_KEY);
-    return isNonEmptyString(stored) && withinUserIdLength(stored) ? stored : undefined;
+    return storage.getItem(key) ?? undefined;
   } catch {
     return undefined;
   }
 }
+
+function write(storage: StorageLike, key: string, value: string): void {
+  try {
+    storage.setItem(key, value);
+  } catch {
+    // unwritable storage: the value lasts this page
+  }
+}
+
+function remove(storage: StorageLike, key: string): void {
+  try {
+    storage.removeItem(key);
+  } catch {
+    // a storage that cannot forget: nothing more the SDK can do
+  }
+}
+
+/** An anonymous id the SDK keeps: 1 to 64 characters, as `persistentId` takes it. */
+function isAnonymousId(value: string | undefined): value is string {
+  return value !== undefined && value.length > 0 && value.length <= 64;
+}
+
+const TOUCHPOINT_MAX_AGE_MS = MQ_TP_MAX_AGE * 1_000;
 
 /**
  * Where the batches go: an http(s) address, or, on a web page, a path on the page's own origin (a first-party proxy,
@@ -131,8 +197,8 @@ export interface ClientOptions {
   /** Gives up on a request after this long and retries it (same messageIds). Default 10 000 ms. */
   requestTimeoutMs?: number;
   /**
-   * Records a page view (`page.viewed`) when the client starts and whenever a single-page app moves to a new path
-   * (`pushState`, `replaceState`, back and forward). Web only. Default true.
+   * Records a page view (`page.viewed`) when the client starts (or, before consent, when consent comes) and whenever a
+   * single-page app moves to a new path (`pushState`, `replaceState`, back and forward). Web only. Default true.
    */
   autoPageViews?: boolean;
   /** Turns the auto-collected `context` off. */
@@ -148,7 +214,24 @@ export interface ClientOptions {
    * `setIdentityToken` later. Until a new token comes, that user's calls are held, not dropped.
    */
   onIdentityTokenExpiring?: (request: IdentityTokenRequest) => unknown;
-  /** Where `deviceId` and `anonymousId` live. Default: `localStorage` in a browser, memory in Node. */
+  /**
+   * `required` (default): nothing is stored, read or sent until `analytics` is granted. `optOut`: the SDK collects until
+   * the host denies `analytics`; use it only where the law allows.
+   */
+  consentMode?: ConsentMode;
+  /** The consent your consent tool holds now, merged over the record the SDK kept from the last `setConsent`. */
+  consent?: Partial<ConsentInput>;
+  /** A child-directed site or audience: the SDK stores no id and sends nothing. */
+  childDirected?: boolean;
+  /**
+   * The registrable domain (`brand.example`) for the `mq_aid` and `mq_tp` cookies, so the visitor keeps one id across
+   * subdomains. Default: cookies for the page's own host.
+   */
+  cookieDomain?: string;
+  /**
+   * Where the ids and the consent record live. Default: `localStorage` and first-party cookies in a browser, memory in
+   * Node. A storage you pass replaces both: no cookie is read or written.
+   */
   storage?: StorageLike;
   fetch?: FetchLike;
   random?: () => number;
@@ -163,8 +246,24 @@ export class MaqetinClient {
   readonly #publicKey: string;
   readonly #endpoint: string;
   readonly #fetch: FetchLike;
-  readonly #queue: EventQueue;
+  readonly #queueOptions: QueueOptions;
+  #queue: EventQueue;
   readonly #storage: StorageLike;
+  readonly #cookies: CookieJar | undefined;
+  readonly #consentMode: ConsentMode;
+  #consent: ConsentRecord;
+  #childDirected: boolean;
+  /** Analytics consent as last applied: ids are kept and calls are taken only while it is true. */
+  #collecting = false;
+  /** Ad storage consent as last applied: click ids and `userAgentData` only while it is true. */
+  #adCollecting = false;
+  readonly #pageViews: boolean;
+  #deviceId: string | undefined;
+  #touchpoint: StoredTouchpoint | undefined;
+  /** The touchpoint last sent, for a storage that cannot keep it. */
+  #touchpointSent: StoredTouchpoint | undefined;
+  /** The touchpoint of the event being made: marked sent once the queue took the event. */
+  #touchpointPending: StoredTouchpoint | undefined;
   readonly #channel: Channel;
   readonly #autoCollect: boolean;
   readonly #onError: (err: MaqetinError) => void;
@@ -172,7 +271,8 @@ export class MaqetinClient {
   #userId: string | undefined;
   #lastPath: string | undefined;
   #stopPageViews: () => void = () => undefined;
-  #anonymousId: string;
+  /** Empty while the SDK is not collecting. */
+  #anonymousId = '';
   readonly #onTokenNeeded: ((request: IdentityTokenRequest) => unknown) | undefined;
   #token: IdentityToken | undefined;
   #tokenTimer: unknown;
@@ -180,6 +280,8 @@ export class MaqetinClient {
   /** The user the host gave no first token for: their calls go without one until a token or another user comes. */
   #noTokenFor: string | undefined;
   #closed = false;
+  /** A cookie a write could not replace, reported once the call that wrote it is done. */
+  #hidden: string | undefined;
   #wake = signal();
 
   constructor(options: ClientOptions) {
@@ -198,15 +300,38 @@ export class MaqetinClient {
     this.#publicKey = options.publicKey;
     this.#endpoint = endpoint.replace(/\/+$/, '');
     this.#fetch = fetchImpl;
+    const mode = options.consentMode ?? 'required';
+    if (!isConsentMode(mode))
+      throw new Error("maqetin-js: consentMode must be 'required' or 'optOut'");
+    const problem = options.consent === undefined ? undefined : consentProblem(options.consent);
+    if (problem) throw new Error(`maqetin-js: ${problem}`);
+    const domain = options.cookieDomain;
+    if (domain !== undefined && (typeof domain !== 'string' || !/^[A-Za-z0-9.-]+$/.test(domain)))
+      throw new Error('maqetin-js: cookieDomain must be a domain name, such as brand.example');
+    this.#consentMode = mode;
+    this.#childDirected = options.childDirected === true;
     this.#storage = options.storage ?? browserStorage() ?? memoryStorage();
     this.#channel = detectChannel();
+    // A host that passes its own storage was promised ids that live there only (memoryStorage: until the page closes).
+    this.#cookies =
+      options.storage === undefined && this.#channel === 'web'
+        ? documentCookies(domain)
+        : undefined;
+    // The consent record is the one thing the SDK reads before consent. The host's current answer is kept over it.
+    const stored = readConsent(read(this.#storage, CONSENT_KEY) ?? null);
+    this.#consent = mergeConsent(stored, options.consent ?? {});
+    if (options.consent !== undefined) {
+      // an answer the record did not hold yet is a new answer: it gets its time now. The same answer on every page load
+      // keeps the first time, so Maqetin keeps one consent record for it, not one per load
+      if (stored.ts === undefined || !sameConsent(stored, this.#consent))
+        this.#consent.ts = new Date().toISOString();
+      write(this.#storage, CONSENT_KEY, JSON.stringify(this.#consent));
+    }
     this.#autoCollect = options.disableAutoCollection !== true;
     this.#onError = options.onError ?? warnOnce();
-    this.#anonymousId = persistentId(this.#storage, ANONYMOUS_ID_KEY);
-    this.#userId = storedUserId(this.#storage);
     this.#timeoutMs = count('requestTimeoutMs', options.requestTimeoutMs, 10_000, 1);
     this.#onTokenNeeded = options.onIdentityTokenExpiring;
-    this.#queue = new EventQueue({
+    this.#queueOptions = {
       send: (items) => this.#send(items),
       decide: (userId, held) => this.#decide(userId, held),
       ask: (userId, held) => held.ask !== TOKEN_REQUIRED && this.#ask(userId, held.ask),
@@ -222,12 +347,22 @@ export class MaqetinClient {
       retryMaxMs: count('retryMaxMs', options.retryMaxMs, 30_000, 0),
       random: options.random ?? Math.random,
       onError: (err) => this.#report(err),
-    });
+    };
+    this.#queue = new EventQueue(this.#queueOptions);
     // A closing tab would lose what is queued in memory: send it while the page is still there (F9).
     if (this.#channel === 'web' && typeof g.addEventListener === 'function') {
       g.addEventListener('pagehide', () => void this.flush());
     }
-    if (this.#channel === 'web' && options.autoPageViews !== false) this.#startPageViews();
+    this.#pageViews = this.#channel === 'web' && options.autoPageViews !== false;
+    if (this.#analyticsAllowed()) {
+      this.#start();
+      this.#viewThisPage();
+    } else if (this.#allows(stored, false) || this.#refused() || stored.analytics === 'denied') {
+      // consent the last visit had is gone, or the visitor said no: ids kept before (an older version kept them without
+      // asking) go too. A visitor with nothing decided keeps them until the consent tool answers.
+      this.#forgetStoredIds();
+    } else this.#forgetFbcIfDenied();
+    if (this.#pageViews) this.#watchPages();
     // Mobile Safari often never fires pagehide: a page that goes to the background is the last sure moment to send.
     const doc = g.document;
     if (this.#channel === 'web' && typeof doc?.addEventListener === 'function') {
@@ -246,6 +381,7 @@ export class MaqetinClient {
     traits: Record<string, unknown> = {},
     options: { timestamp?: Date; token?: string } = {},
   ): boolean {
+    if (!this.#collecting) return this.#noConsent('identify');
     const problem = identifyProblem(userId, traits) ?? timestampProblem(options.timestamp);
     if (problem) return this.#invalid(problem);
     const token =
@@ -271,7 +407,7 @@ export class MaqetinClient {
       this.#noTokenFor = undefined;
       this.#wake.fire();
     }
-    return this.#queue.push(this.#withToken(call));
+    return this.#push(call);
   }
 
   /**
@@ -279,6 +415,7 @@ export class MaqetinClient {
    * again with it. Returns false if it was refused (reported): no user identified, not a JWT, or for another user.
    */
   setIdentityToken(token: string): boolean {
+    if (!this.#collecting) return this.#noConsent('setIdentityToken');
     if (this.#userId === undefined)
       return this.#invalid('setIdentityToken needs an identified user: call identify first');
     const read = readIdentityToken(token, this.#userId);
@@ -297,6 +434,7 @@ export class MaqetinClient {
     properties: Record<string, unknown> = {},
     options: { userId?: string; timestamp?: Date } = {},
   ): boolean {
+    if (!this.#collecting) return this.#noConsent('track');
     // Only an absent userId falls back to the identified user: a null or empty one is a mistake to report.
     const userId = options.userId === undefined ? this.#userId : options.userId;
     const problem = trackProblem(event, properties, userId) ?? timestampProblem(options.timestamp);
@@ -304,12 +442,12 @@ export class MaqetinClient {
     const call = this.#serialize({
       type: 'track',
       ...(userId === undefined ? {} : { userId }),
-      ...this.#base(options.timestamp),
+      ...this.#base(options.timestamp, true),
       event,
       properties,
     });
     if (typeof call === 'string') return this.#invalid(call);
-    return this.#queue.push(this.#withToken(call));
+    return this.#push(call);
   }
 
   /**
@@ -318,14 +456,17 @@ export class MaqetinClient {
    * only the caller's properties are sent.
    */
   page(properties: Record<string, unknown> = {}, options: { timestamp?: Date } = {}): boolean {
+    if (!this.#collecting) return this.#noConsent('page');
     return this.track('page.viewed', { ...properties, ...pageContext() }, options);
   }
 
-  /** The automatic page views: the first page now, then each new path (a change of query or fragment is not one). */
-  #startPageViews(): void {
-    this.#lastPath = pageContext()?.path;
-    this.page();
+  /**
+   * The automatic page views after the first: each new path (a change of query or fragment is not one). Without consent
+   * the page is not even read.
+   */
+  #watchPages(): void {
     this.#stopPageViews = onNavigate(() => {
+      if (!this.#collecting) return;
       const path = pageContext()?.path;
       if (path === undefined || path === this.#lastPath) return;
       this.#lastPath = path;
@@ -333,20 +474,314 @@ export class MaqetinClient {
     });
   }
 
-  /** Forgets the user (logout): later tracks are anonymous until a new identify; a new anonymous id starts. */
+  /** The automatic view of the page the visitor is on now: when the client starts, or when consent comes. */
+  #viewThisPage(): void {
+    if (!this.#pageViews || this.#closed) return;
+    this.#lastPath = pageContext()?.path;
+    this.page();
+  }
+
+  /**
+   * Sets the host's consent; purposes not given keep their value. `v` is the version of your consent text. A changed
+   * answer is stamped with the time now; the same answer again keeps its time. A grant of
+   * `analytics` starts collecting (the view of the current page goes then); a withdrawal drops what is queued and
+   * deletes the stored ids. Returns false if refused (reported).
+   */
+  setConsent(consent: Partial<ConsentInput>): boolean {
+    const problem = consentProblem(consent);
+    if (problem) return this.#invalid(`setConsent: ${problem}`);
+    this.#applyConsent(() => {
+      const next = mergeConsent(this.#consent, consent);
+      // the same answer again (a consent tool that calls back on every load) keeps its time: one record per answer
+      if (next.ts === undefined || !sameConsent(this.#consent, next))
+        next.ts = new Date().toISOString();
+      this.#consent = next;
+      write(this.#storage, CONSENT_KEY, JSON.stringify(this.#consent));
+    });
+    return true;
+  }
+
+  /** `setConsent({ analytics: 'granted' })`. */
+  optIn(): void {
+    this.setConsent({ analytics: 'granted' });
+  }
+
+  /** `setConsent({ analytics: 'denied' })`: stops collecting, drops what is queued, deletes the stored ids. */
+  optOut(): void {
+    this.setConsent({ analytics: 'denied' });
+  }
+
+  /** A child-directed visitor: no id is stored and nothing is sent. Turning it on is a withdrawal. */
+  setChildDirected(childDirected: boolean): void {
+    this.#applyConsent(() => {
+      this.#childDirected = childDirected === true;
+    });
+  }
+
+  /**
+   * Deletes everything the SDK keeps on the device: the queued calls, the ids, the touchpoint and the consent record.
+   * Consent is `unset` again: in `required` mode nothing is collected until the next grant.
+   */
+  wipeLocalData(): void {
+    if (this.#collecting) this.#stop();
+    else this.#forgetStoredIds();
+    this.#cookies?.remove(FBC);
+    remove(this.#storage, CONSENT_KEY);
+    this.#consent = unsetConsent();
+    if (this.#analyticsAllowed()) this.#start();
+  }
+
+  /** Whether `analytics` lets the SDK keep ids and send events. A child-directed visitor never does. */
+  #analyticsAllowed(): boolean {
+    return this.#allows(this.#consent, this.#childDirected);
+  }
+
+  #allows(consent: ConsentRecord, childDirected: boolean): boolean {
+    if (childDirected) return false;
+    return this.#consentMode === 'required'
+      ? consent.analytics === 'granted'
+      : consent.analytics !== 'denied';
+  }
+
+  /** Whether the click ids and `userAgentData` may be read and kept. */
+  #adAllowed(): boolean {
+    const ad = this.#consent.adStorage;
+    return (
+      this.#analyticsAllowed() &&
+      (ad === 'granted' || (this.#consentMode === 'optOut' && ad !== 'denied'))
+    );
+  }
+
+  /** Changes the consent state, then starts or stops what it now allows. */
+  #applyConsent(change: () => void): void {
+    change();
+    this.#forgetFbcIfDenied();
+    const allowed = this.#analyticsAllowed();
+    if (allowed && !this.#collecting) {
+      this.#start();
+      this.#viewThisPage();
+    } else if (!allowed && this.#collecting) this.#stop();
+    else if (allowed) {
+      const ad = this.#adAllowed();
+      if (ad && !this.#adCollecting) this.#startAds();
+      else if (!ad && this.#adCollecting) this.#stopAds();
+      this.#reportHidden();
+    } else if (this.#refused()) this.#forgetStoredIds();
+  }
+
+  /** An explicit no: `analytics` denied, or a child-directed visitor. */
+  #refused(): boolean {
+    return this.#consent.analytics === 'denied' || this.#childDirected;
+  }
+
+  /** Consent is here: the ids from the device (or new ones), the identified user, and the touchpoint. Not once closed. */
+  #start(): void {
+    if (this.#closed) return;
+    this.#collecting = true;
+    this.#anonymousId = this.#readAnonymousId();
+    this.#keepAnonymousId(this.#anonymousId);
+    this.#userId = storedUserId(this.#storage);
+    if (this.#adAllowed()) this.#startAds();
+    else this.#forgetFbcIfDenied();
+    this.#reportHidden();
+  }
+
+  /** Consent is withdrawn: what is queued is dropped, the user and the token are forgotten, the stored ids deleted. */
+  #stop(): void {
+    const dropped = this.#queue.abandon(false);
+    if (!this.#closed) this.#queue = new EventQueue(this.#queueOptions);
+    this.#collecting = false;
+    this.#adCollecting = false;
+    this.#userId = undefined;
+    this.#noTokenFor = undefined;
+    this.#setToken(undefined);
+    this.#wake.fire();
+    this.#anonymousId = '';
+    this.#deviceId = undefined;
+    this.#touchpoint = undefined;
+    this.#touchpointSent = undefined;
+    this.#forgetStoredIds();
+    // last: an onError that calls back in finds nothing collecting
+    if (dropped > 0)
+      this.#report({
+        kind: 'consent',
+        message: 'consent was withdrawn; the calls not yet accepted were dropped',
+        dropped,
+      });
+  }
+
+  #forgetStoredIds(): void {
+    for (const key of [
+      ANONYMOUS_ID_KEY,
+      DEVICE_ID_KEY,
+      USER_ID_KEY,
+      TOUCHPOINT_KEY,
+      TOUCHPOINT_SENT_KEY,
+    ])
+      remove(this.#storage, key);
+    this.#cookies?.remove(MQ_AID);
+    this.#cookies?.remove(MQ_TP);
+    this.#forgetFbcIfDenied();
+  }
+
+  /**
+   * `_fbc` is an ad platform's click cookie, which its own script may have set under an ads grant: only a denial of ad
+   * storage (or `wipeLocalData()`) deletes it, never an `analytics` answer.
+   */
+  #forgetFbcIfDenied(): void {
+    if (this.#consent.adStorage === 'denied') this.#cookies?.remove(FBC);
+  }
+
+  /** A cookie a server set wins over `localStorage`: script storage is the one Safari deletes. */
+  #readAnonymousId(): string {
+    const cookie = this.#cookies?.get(MQ_AID);
+    if (isAnonymousId(cookie)) return cookie;
+    const stored = read(this.#storage, ANONYMOUS_ID_KEY);
+    return isAnonymousId(stored) ? stored : uuid();
+  }
+
+  /**
+   * Keeps the id in `localStorage` and in the `mq_aid` cookie. A cookie that already holds it is never written again: a
+   * server-set cookie lives longer than any a script may set.
+   */
+  #keepAnonymousId(id: string): void {
+    if (read(this.#storage, ANONYMOUS_ID_KEY) !== id) write(this.#storage, ANONYMOUS_ID_KEY, id);
+    if (this.#cookies !== undefined && this.#cookies.get(MQ_AID) !== id)
+      this.#setCookie(MQ_AID, id, MQ_AID_MAX_AGE);
+  }
+
+  /**
+   * Writes a cookie after expiring it in every scope, so one a server set on another domain cannot shadow it. One still
+   * read back with another value (a cookie on another path) is reported by `#reportHidden`.
+   */
+  #setCookie(name: string, value: string, maxAgeSeconds: number): void {
+    const cookies = this.#cookies;
+    if (cookies === undefined) return;
+    cookies.remove(name);
+    cookies.set(name, value, maxAgeSeconds);
+    const back = cookies.get(name);
+    if (back !== undefined && back !== value) this.#hidden = name;
+  }
+
+  /** Reports a cookie `#setCookie` could not replace; called once the state is settled. */
+  #reportHidden(): void {
+    const name = this.#hidden;
+    this.#hidden = undefined;
+    if (name !== undefined)
+      this.#report({
+        kind: 'invalid_call',
+        message: `another ${name} cookie (another domain or path) hides the one the SDK wrote: give cookieDomain the domain your server sets its cookies on`,
+        dropped: 0,
+      });
+  }
+
+  #device(): string {
+    this.#deviceId ??= persistentId(this.#storage, DEVICE_ID_KEY);
+    return this.#deviceId;
+  }
+
+  /**
+   * Ad storage consent is here: the touchpoint of this page's URL (its click ids), else the one kept in the `mq_tp`
+   * cookie or in `localStorage`. One older than 90 days is ignored. Nothing is read with auto-collection off.
+   */
+  #startAds(): void {
+    if (this.#closed) return;
+    this.#adCollecting = true;
+    if (!this.#autoCollect) return;
+    const now = Date.now();
+    const fresh = (tp: StoredTouchpoint | undefined): tp is StoredTouchpoint => isFresh(tp, now);
+    const href = g.location?.href;
+    const clickIds = typeof href === 'string' ? landingFromUrl(href)?.clickIds : undefined;
+    const cookie = decodeTouchpoint(this.#cookies?.get(MQ_TP));
+    const stored = decodeTouchpoint(read(this.#storage, TOUCHPOINT_KEY));
+    if (stored !== undefined && !fresh(stored)) remove(this.#storage, TOUCHPOINT_KEY);
+    const kept = [cookie, stored].filter(fresh);
+    // a reload of the landing URL is the same touchpoint, not a new one
+    const tp =
+      clickIds === undefined
+        ? kept[0]
+        : (kept.find((k) => sameClickIds(k.clickIds, clickIds)) ?? { clickIds, capturedAtMs: now });
+    this.#touchpoint = tp;
+    if (tp === undefined) return;
+    const value = encodeTouchpoint(tp);
+    if (read(this.#storage, TOUCHPOINT_KEY) !== value) write(this.#storage, TOUCHPOINT_KEY, value);
+    if (this.#cookies !== undefined && !(cookie && sameClickIds(cookie.clickIds, tp.clickIds))) {
+      const left = Math.floor((tp.capturedAtMs + TOUCHPOINT_MAX_AGE_MS - now) / 1_000);
+      if (left > 0) this.#setCookie(MQ_TP, value, left);
+    }
+  }
+
+  /** Ad storage consent is withdrawn: the touchpoint is forgotten and deleted. */
+  #stopAds(): void {
+    this.#adCollecting = false;
+    this.#touchpoint = undefined;
+    this.#touchpointSent = undefined;
+    remove(this.#storage, TOUCHPOINT_KEY);
+    remove(this.#storage, TOUCHPOINT_SENT_KEY);
+    this.#cookies?.remove(MQ_TP);
+    this.#forgetFbcIfDenied();
+  }
+
+  /** The touchpoint's click ids, once: on the first event after it was captured, then never again for it. */
+  #clickIdsDue(): StoredTouchpoint | undefined {
+    const tp = this.#touchpoint;
+    if (tp === undefined) return undefined;
+    // the same click ids are the same touchpoint, whatever time a later write gave them
+    const sent = (other: StoredTouchpoint | undefined) =>
+      other !== undefined && sameClickIds(other.clickIds, tp.clickIds);
+    if (
+      sent(this.#touchpointSent) ||
+      sent(decodeTouchpoint(read(this.#storage, TOUCHPOINT_SENT_KEY)))
+    )
+      return undefined;
+    this.#touchpointPending = tp;
+    return tp;
+  }
+
+  /** Queues an event; the click ids it carries count as sent only once it is queued. */
+  #push(call: QueuedCall): boolean {
+    const pending = this.#touchpointPending;
+    this.#touchpointPending = undefined;
+    const queued = this.#queue.push(this.#withToken(call));
+    if (queued && pending !== undefined && this.#adCollecting) {
+      this.#touchpointSent = pending;
+      write(this.#storage, TOUCHPOINT_SENT_KEY, encodeTouchpoint(pending));
+    }
+    return queued;
+  }
+
+  /**
+   * Forgets the user (logout): later tracks are anonymous until a new identify; a new anonymous id starts. On a web page
+   * it first sends a `detach` for this browser that names the user. Does nothing without consent.
+   */
   reset(): void {
+    if (!this.#collecting) return;
+    if (this.#channel === 'web') this.#detach();
     this.#userId = undefined;
     this.#noTokenFor = undefined;
     this.#setToken(undefined);
     this.#wake.fire();
     // A new id in memory whatever the storage does: a storage that cannot forget the old id must not give it back.
     this.#anonymousId = uuid();
-    try {
-      this.#storage.removeItem(USER_ID_KEY);
-      this.#storage.setItem(ANONYMOUS_ID_KEY, this.#anonymousId);
-    } catch {
-      // unwritable storage: the new id lasts this session
-    }
+    remove(this.#storage, USER_ID_KEY);
+    this.#keepAnonymousId(this.#anonymousId);
+    this.#reportHidden();
+  }
+
+  /** The `device` item that tells the server this browser no longer belongs to the user or to the old anonymous id. */
+  #detach(): void {
+    const item: DeviceItem = {
+      type: 'device',
+      action: 'detach',
+      platform: 'web',
+      deviceId: this.#device(),
+      anonymousId: this.#anonymousId,
+      ...(this.#userId === undefined ? {} : { userId: this.#userId }),
+      messageId: uuid(),
+      timestamp: new Date().toISOString(),
+    };
+    const call = this.#serialize(item);
+    if (typeof call !== 'string') this.#queue.push(this.#withToken(call));
   }
 
   /** Sends everything queued now. */
@@ -464,17 +899,36 @@ export class MaqetinClient {
     return 'wait';
   }
 
-  #base(at?: Date) {
-    const context: EventContext | undefined = this.#autoCollect
-      ? collectContext(this.#storage)
-      : undefined;
+  /** `touch`: a track, which may carry the touchpoint's click ids (Maqetin records a touchpoint from a track only). */
+  #base(at?: Date, touch = false) {
     return {
       messageId: uuid(),
       anonymousId: this.#anonymousId,
       timestamp: (at ?? new Date()).toISOString(),
       channel: this.#channel,
-      ...(context ? { context } : {}),
+      context: this.#context(touch),
     };
+  }
+
+  /** The consent snapshot always; the auto-collected fields unless turned off; the ad fields with ad storage consent. */
+  #context(touch: boolean): EventContext {
+    this.#touchpointPending = undefined;
+    const consent = consentSnapshot(this.#consent, this.#childDirected);
+    if (!this.#autoCollect) return { consent };
+    const ctx = collectContext(this.#storage, this.#device());
+    if (this.#adCollecting) {
+      const ua = userAgentData();
+      if (ua !== undefined) ctx.userAgentData = ua;
+      const tp = touch ? this.#clickIdsDue() : undefined;
+      if (tp !== undefined)
+        ctx.campaign = {
+          ...ctx.campaign,
+          clickIds: tp.clickIds,
+          capturedAt: new Date(tp.capturedAtMs).toISOString(),
+        };
+    }
+    ctx.consent = consent;
+    return ctx;
   }
 
   /**
@@ -554,6 +1008,14 @@ export class MaqetinClient {
       };
     }
     return { kind: 'reject', status: res.status, reason };
+  }
+
+  #noConsent(call: string): false {
+    const why = this.#childDirected
+      ? 'the visitor is child-directed'
+      : `analytics consent is ${this.#consent.analytics} (consentMode ${this.#consentMode})`;
+    this.#report({ kind: 'consent', message: `${call} was dropped: ${why}`, dropped: 1 });
+    return false;
   }
 
   #invalid(message: string): false {

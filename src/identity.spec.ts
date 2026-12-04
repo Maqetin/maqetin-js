@@ -40,6 +40,7 @@ function client(opts: Partial<ClientOptions> = {}, answers: Answer[] = []) {
   );
   const onError = vi.fn();
   const c = new MaqetinClient({
+    consentMode: 'optOut',
     publicKey: PUBLIC_KEY,
     endpoint: 'https://ingest.example.test',
     fetch,
@@ -504,6 +505,7 @@ describe('a workspace that requires a token (401 token_required)', () => {
     );
     const onError = vi.fn();
     c = new MaqetinClient({
+      consentMode: 'optOut',
       publicKey: PUBLIC_KEY,
       endpoint: 'https://ingest.example.test',
       fetch,
