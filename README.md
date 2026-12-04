@@ -326,7 +326,7 @@ await mq.shutdown();
 
 `mq.touchpoints.fromRequest(request, options)` runs on your server when a visitor lands. It reads the ad click ids (`gclid`, `fbclid`, `msclkid` and the others) and the UTM parameters of the request URL, reads the visitor's `mq_aid` cookie, and answers the `Set-Cookie` values that keep them on your own domain.
 
-Why on the server: Safari can cut a cookie written by a script to 24 hours on a tab opened from an ad, and deletes script-written storage after 7 days in which the visitor does not interact with the site. A first-party cookie set by your own server in a response is not capped. Set it there and the click id survives until the visitor signs up or buys, so the conversion can be traced to the ad.
+Why on the server: Safari can cut a cookie written by a script to 24 hours on a tab opened from an ad, and deletes script-written storage after 7 days in which the visitor does not interact with the site. A first-party cookie set by your own server in a response is not capped. The server must really be yours: some browsers cap a cookie like script storage when the subdomain that set it points at another company's server through a CNAME record, or at an address in a different network than your site's. Set it there and the click id survives until the visitor signs up or buys, so the conversion can be traced to the ad.
 
 The web SDK reads these cookies and never rewrites one that holds the same value, so they keep the life your server gave them.
 
