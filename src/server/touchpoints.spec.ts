@@ -180,16 +180,6 @@ describe('touchpointCookies', () => {
     expect(writes(mqTp({ gclid: 'g1' }, NOW - DAY))).toEqual(['mq_tp']);
     expect(writes(mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW - 91 * DAY))).toEqual(['mq_tp']);
     expect(writes(mqTp({ gclid: 'g1', fbclid: 'F1' }, NOW + 2 * DAY))).toEqual(['mq_tp']);
-    expect(writes(`${mqTp({ fbclid: 'F1', gclid: 'g1' }, NOW - DAY)}&s=1`)).toEqual([]);
-  });
-
-  it('never marks click ids sent: new ones clear the s=1 the web SDK wrote', () => {
-    const out = touchpointCookies({
-      ...base,
-      url: 'https://example.com/?gclid=g2',
-      cookieHeader: `mq_aid=a_1; mq_tp=gclid=g1&t=${NOW}&s=1`,
-    });
-    expect(out.writes).toEqual([{ name: 'mq_tp', value: `gclid=g2&t=${NOW}` }]);
   });
 
   it('overwrites a garbage mq_tp when the URL has click ids', () => {

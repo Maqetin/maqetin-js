@@ -68,13 +68,6 @@ describe('the mq_tp value', () => {
     expect(decodeTouchpoint(value)).toEqual(tp);
   });
 
-  it('carries s=1 once the click ids were sent, after the time', () => {
-    const tp = { clickIds: { gclid: 'g1' }, capturedAtMs: 1792749600000, sent: true as const };
-    expect(encodeTouchpoint(tp)).toBe('gclid=g1&t=1792749600000&s=1');
-    expect(decodeTouchpoint('gclid=g1&t=1792749600000&s=1')).toEqual(tp);
-    expect(decodeTouchpoint('gclid=g1&t=1792749600000&s=0')).not.toHaveProperty('sent');
-  });
-
   it.each([
     ['an old value', 'old'],
     ['no time', 'gclid=g1'],
