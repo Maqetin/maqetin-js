@@ -467,6 +467,45 @@ describe('consent', () => {
     else expect(dev.tracks('third')[0]?.anonymousId).not.toBe(firstId);
   });
 
+  it('a closed client starts nothing: a grant after close() reads and writes no id and sends no page view', async () => {
+    const dev = new Device();
+    const { c, fetch } = dev.client();
+    await c.close();
+    c.optIn();
+    c.setConsent({ adStorage: 'granted' });
+    await vi.runAllTimersAsync();
+    expect(dev.idWrites()).toEqual([]);
+    expect(dev.idReads()).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(JSON.parse(dev.ls.get('maqetin.consent') ?? '{}')).toMatchObject({
+      analytics: 'granted',
+      adStorage: 'granted',
+    });
+  });
+
+  it('a closed client in optOut mode starts nothing after wipeLocalData, and still deletes on a withdrawal', async () => {
+    const dev = new Device();
+    const { c } = dev.client({ consentMode: 'optOut' });
+    await c.close();
+    expect(dev.storedIds()).toEqual(
+      expect.arrayContaining(['maqetin.anonymousId', 'mq_aid', 'mq_tp']),
+    );
+    c.wipeLocalData();
+    expect(dev.storedIds()).toEqual([]);
+    const writes = dev.idWrites().length;
+    c.setConsent({ adStorage: 'granted' });
+    expect(dev.idWrites()).toHaveLength(writes);
+    expect(dev.storedIds()).toEqual([]);
+  });
+
+  it('a withdrawal after close() still deletes the ids', async () => {
+    const dev = new Device();
+    const { c } = dev.client({ consentMode: 'optOut' });
+    await c.close();
+    c.optOut();
+    expect(dev.storedIds()).toEqual([]);
+  });
+
   it('wipeLocalData in optOut mode deletes everything, then collects again under a new id', async () => {
     const dev = new Device('https://brand.example/');
     const { c } = dev.client({ consentMode: 'optOut', autoPageViews: false });

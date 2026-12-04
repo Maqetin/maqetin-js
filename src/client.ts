@@ -551,8 +551,9 @@ export class MaqetinClient {
     }
   }
 
-  /** Consent is here: the ids from the device (or new ones), the identified user, and the touchpoint. */
+  /** Consent is here: the ids from the device (or new ones), the identified user, and the touchpoint. Not once closed. */
   #start(): void {
+    if (this.#closed) return;
     this.#collecting = true;
     this.#anonymousId = this.#readAnonymousId();
     this.#keepAnonymousId(this.#anonymousId);
@@ -624,6 +625,7 @@ export class MaqetinClient {
    * cookie or in `localStorage`. One older than 90 days is ignored. Nothing is read with auto-collection off.
    */
   #startAds(): void {
+    if (this.#closed) return;
     this.#adCollecting = true;
     if (!this.#autoCollect) return;
     const now = Date.now();
