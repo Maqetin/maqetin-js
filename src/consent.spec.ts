@@ -779,6 +779,32 @@ describe('touchpoints', () => {
     expect(dev.withClickIds()).toHaveLength(1);
   });
 
+  it.each([
+    ['localStorage', 'ls'],
+    ['the mq_tp cookie', 'cookie'],
+  ] as const)(
+    'a lone surrogate in %s is no touchpoint, and throws nowhere',
+    async (_name, where) => {
+      const value = `gclid=\uD800&t=${NOW.getTime()}`;
+      const stored = (dev: Device) =>
+        where === 'ls' ? dev.ls.set('maqetin.touchpoint', value) : dev.cookies.set('mq_tp', value);
+      const atStart = new Device('https://brand.example/pricing');
+      stored(atStart);
+      const first = atStart.client({ consent: { analytics: 'granted', adStorage: 'granted' } });
+      await first.c.flush();
+      expect(atStart.tracks('page.viewed')).toHaveLength(1);
+      expect(atStart.withClickIds()).toEqual([]);
+
+      const later = new Device('https://brand.example/pricing');
+      stored(later);
+      const { c } = later.client();
+      expect(c.setConsent({ analytics: 'granted', adStorage: 'granted' })).toBe(true);
+      await c.flush();
+      expect(later.tracks('page.viewed')).toHaveLength(1);
+      expect(later.withClickIds()).toEqual([]);
+    },
+  );
+
   it('ad storage granted later captures the touchpoint then; denied deletes it', async () => {
     const dev = new Device();
     dev.storeConsent('granted');

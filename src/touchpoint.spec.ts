@@ -74,6 +74,7 @@ describe('the mq_tp value', () => {
     ['no click id', 't=1792749600000'],
     ['a name off the list', 'GCLID=g1&t=1'],
     ['a bad escape', 'gclid=%E0%A4%A&t=1'],
+    ['a lone surrogate', 'gclid=\uD800&t=1'],
     ['empty', ''],
   ])('reads %s as no touchpoint', (_name, value) => {
     expect(decodeTouchpoint(value)).toBeUndefined();

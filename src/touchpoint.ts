@@ -128,6 +128,16 @@ export function encodeTouchpoint(tp: StoredTouchpoint): string {
   return parts.join('&');
 }
 
+/** False for a string `encodeURIComponent` refuses (a lone surrogate, which only stored garbage holds). */
+function encodable(value: string): boolean {
+  try {
+    encodeURIComponent(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** An `mq_tp` value read back, or nothing when it holds no click id or no valid time (an old or foreign value). */
 export function decodeTouchpoint(value: string | undefined): StoredTouchpoint | undefined {
   if (value === undefined || value === '') return undefined;
@@ -141,7 +151,8 @@ export function decodeTouchpoint(value: string | undefined): StoredTouchpoint | 
       isClickIdKey(key) &&
       v !== '' &&
       v.length <= CLICK_ID_CAP &&
-      clickIds[key] === undefined
+      clickIds[key] === undefined &&
+      encodable(v)
     ) {
       clickIds[key] = v;
     }
