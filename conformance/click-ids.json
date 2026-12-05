@@ -320,6 +320,84 @@
         }
       },
       {
+        "name": "both granted, first visit: mq_aid and the click ids",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "granted",
+          "adStorage": "granted",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            },
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "gclid": "g1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "analytics granted, no ad storage answer: mq_aid only",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "granted",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            }
+          ]
+        }
+      },
+      {
+        "name": "an opt-out jurisdiction with both denied: nothing is written",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "denied",
+          "adStorage": "denied",
+          "jurisdiction": "opt-out",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": []
+        }
+      },
+      {
+        "name": "an opt-out jurisdiction, analytics granted, ad storage denied: mq_aid only",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "granted",
+          "adStorage": "denied",
+          "jurisdiction": "opt-out",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            }
+          ]
+        }
+      },
+      {
         "name": "an opt-out jurisdiction, ad storage denied, no analytics answer: mq_aid only",
         "input": {
           "url": "https://example.com/?gclid=g1",
@@ -339,13 +417,14 @@
         }
       },
       {
-        "name": "ad storage granted, mq_aid already there: only the click ids are written",
+        "name": "both granted, mq_aid already there: only the click ids are written",
         "input": {
           "url": "https://example.com/?gclid=g2",
           "cookies": {
             "mq_aid": "anon_existing",
             "mq_tp": "old"
           },
+          "analytics": "granted",
           "adStorage": "granted",
           "nowMs": 1792749600000,
           "newAnonymousId": "anon_new"

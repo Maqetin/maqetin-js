@@ -148,8 +148,8 @@ function allows(choice: Choice, jurisdiction: TouchpointInput['jurisdiction']): 
 
 /**
  * What the landing request carries and the cookies to answer with. `mq_aid` needs analytics consent; `mq_tp` and `_fbc`
- * need ad storage. A purpose is allowed when granted, or in an opt-out
- * jurisdiction unless denied. Order of writes: `mq_aid`, `mq_tp`, `_fbc`.
+ * need ad storage. A purpose is allowed when granted, or in an opt-out jurisdiction unless denied. Order of writes:
+ * `mq_aid`, `mq_tp`, `_fbc`.
  */
 export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
   const parsed = absoluteUrl(input.url);

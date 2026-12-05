@@ -389,6 +389,34 @@ describe('MaqetinServer touchpoints.fromRequest', () => {
     expect(f.sent).toHaveLength(0);
   });
 
+  it('ad storage granted, analytics left out: no anonymous id, even from an mq_aid already there, and nothing sent', async () => {
+    const f = eventsFetch();
+    const mq = server(f.fetch);
+    const out = mq.touchpoints.fromRequest(
+      request('https://example.com/?gclid=g1', { cookie: 'mq_aid=a_1' }),
+      { consent: { adStorage: 'granted' }, send: true },
+    );
+    expect(out.anonymousId).toBeUndefined();
+    expect(out.setCookies.map((c) => c.split('=', 1)[0])).toEqual(['mq_tp']);
+    expect(await mq.flush()).toEqual({ flushed: 0, dropped: 0 });
+    expect(f.sent).toHaveLength(0);
+  });
+
+  it('an opt-out jurisdiction, ad storage denied, analytics left out: mq_aid and one page view without click ids', async () => {
+    const f = eventsFetch();
+    const mq = server(f.fetch);
+    const out = mq.touchpoints.fromRequest(
+      request('https://example.com/?gclid=g1&utm_source=news'),
+      { jurisdiction: 'opt-out', consent: { adStorage: 'denied' }, send: true },
+    );
+    expect(out.setCookies.map((c) => c.split('=', 1)[0])).toEqual(['mq_aid']);
+    expect(await mq.flush()).toEqual({ flushed: 1, dropped: 0 });
+    const item = (
+      f.sent[0] as { batch: Array<{ context: { campaign?: Record<string, unknown> } }> }
+    ).batch[0];
+    expect(item?.context.campaign).toEqual({ source: 'news' });
+  });
+
   it('writes in an opt-out jurisdiction without a consent choice', () => {
     const out = server(eventsFetch().fetch).touchpoints.fromRequest(
       request('https://example.com/'),
