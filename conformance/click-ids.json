@@ -1,5 +1,5 @@
 {
-  "description": "capture: the click identifiers and UTM parameters an SDK reads from a landing URL, as the campaign it sends on the first event of a touchpoint (null: nothing is sent). mqTp: the mq_tp cookie value, query pairs of the click ids in the order of the click id list, then t=<capture time in ms> (gclid=Cj0K&fbclid=IwAR0&t=1792749600000); encode gives the value written, decode the click ids and t read back (null: no touchpoint). cookieHelper: what the server helper (touchpoints.fromRequest) writes. mq_aid needs analytics (granted, or an opt-out jurisdiction unless denied); mq_tp and _fbc need adStorage the same way. A case without analytics is a host that passes none: mq_aid then follows adStorage. mq_tp is shown as valueDecoded: its click ids only; its t is the input nowMs.",
+  "description": "capture: the click identifiers and UTM parameters an SDK reads from a landing URL, as the campaign it sends on the first event of a touchpoint (null: nothing is sent). mqTp: the mq_tp cookie value, query pairs of the click ids in the order of the click id list, then t=<capture time in ms> (gclid=Cj0K&fbclid=IwAR0&t=1792749600000); encode gives the value written, decode the click ids and t read back (null: no touchpoint). cookieHelper: what the server helper (touchpoints.fromRequest) writes. mq_aid needs analytics (granted, or an opt-out jurisdiction unless denied); mq_tp and _fbc need adStorage the same way. A case without analytics is a host that passes none: analytics is then not decided (unset), allowed only in an opt-out jurisdiction. mq_tp is shown as valueDecoded: its click ids only; its t is the input nowMs.",
   "capture": {
     "cases": [
       {
@@ -300,10 +300,31 @@
         }
       },
       {
-        "name": "ad storage granted, first visit: mq_aid and the click ids",
+        "name": "ad storage granted, no analytics answer, first visit: the click ids only, no mq_aid",
         "input": {
           "url": "https://example.com/?gclid=g1",
           "cookies": {},
+          "adStorage": "granted",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_tp",
+              "valueDecoded": {
+                "gclid": "g1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "both granted, first visit: mq_aid and the click ids",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "granted",
           "adStorage": "granted",
           "nowMs": 1792749600000,
           "newAnonymousId": "anon_new"
@@ -324,13 +345,86 @@
         }
       },
       {
-        "name": "ad storage granted, mq_aid already there: only the click ids are written",
+        "name": "analytics granted, no ad storage answer: mq_aid only",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "granted",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            }
+          ]
+        }
+      },
+      {
+        "name": "an opt-out jurisdiction with both denied: nothing is written",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "denied",
+          "adStorage": "denied",
+          "jurisdiction": "opt-out",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": []
+        }
+      },
+      {
+        "name": "an opt-out jurisdiction, analytics granted, ad storage denied: mq_aid only",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "analytics": "granted",
+          "adStorage": "denied",
+          "jurisdiction": "opt-out",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            }
+          ]
+        }
+      },
+      {
+        "name": "an opt-out jurisdiction, ad storage denied, no analytics answer: mq_aid only",
+        "input": {
+          "url": "https://example.com/?gclid=g1",
+          "cookies": {},
+          "adStorage": "denied",
+          "jurisdiction": "opt-out",
+          "nowMs": 1792749600000,
+          "newAnonymousId": "anon_new"
+        },
+        "expect": {
+          "writes": [
+            {
+              "name": "mq_aid",
+              "value": "anon_new"
+            }
+          ]
+        }
+      },
+      {
+        "name": "both granted, mq_aid already there: only the click ids are written",
         "input": {
           "url": "https://example.com/?gclid=g2",
           "cookies": {
             "mq_aid": "anon_existing",
             "mq_tp": "old"
           },
+          "analytics": "granted",
           "adStorage": "granted",
           "nowMs": 1792749600000,
           "newAnonymousId": "anon_new"
