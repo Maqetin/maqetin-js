@@ -197,9 +197,9 @@ export class MaqetinServer {
   readonly messages: { send(message: OutboundMessage & SendOptions): Promise<SendResult> };
   /**
    * `fromRequest(request, options)` reads the click ids and UTM parameters of a landing request and answers the
-   * first-party cookies to set (`mq_aid`, `mq_tp`, `_fbc`). `mq_aid` needs `consent.analytics` (`consent.adStorage`
-   * when `analytics` is not given), `mq_tp` and `_fbc` need `consent.adStorage`; each is allowed when `granted`, or in an
-   * `opt-out` jurisdiction unless `denied`. With `send: true` and analytics consent it also queues a `page.viewed` for
+   * first-party cookies to set (`mq_aid`, `mq_tp`, `_fbc`). `mq_aid` needs `consent.analytics`, `mq_tp` and `_fbc` need
+   * `consent.adStorage`; each is allowed when `granted`, or in an `opt-out` jurisdiction unless `denied` (a purpose left
+   * out counts as not decided). With `send: true` and analytics consent it also queues a `page.viewed` for
    * the visitor, with the click ids only under ad storage consent. Never throws.
    */
   readonly touchpoints: {

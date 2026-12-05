@@ -30,8 +30,8 @@ export interface TouchpointRequest {
 export interface TouchpointOptions {
   /**
    * The visitor's choices. A purpose allows its cookies when `granted`, or in an opt-out jurisdiction unless `denied`.
-   * `analytics` keeps `mq_aid` (and allows `send`); `adStorage` keeps `mq_tp` and `_fbc`. Without `analytics`, `mq_aid`
-   * follows `adStorage`.
+   * `analytics` keeps `mq_aid` (and allows `send`); `adStorage` keeps `mq_tp` and `_fbc`. A purpose left out is not
+   * decided (`unset`): allowed only in an opt-out jurisdiction.
    */
   consent?: {
     analytics?: 'granted' | 'denied' | 'unset';
@@ -147,8 +147,8 @@ function allows(choice: Choice, jurisdiction: TouchpointInput['jurisdiction']): 
 }
 
 /**
- * What the landing request carries and the cookies to answer with. `mq_aid` needs analytics consent (ad storage when
- * `analytics` is not given); `mq_tp` and `_fbc` need ad storage. A purpose is allowed when granted, or in an opt-out
+ * What the landing request carries and the cookies to answer with. `mq_aid` needs analytics consent; `mq_tp` and `_fbc`
+ * need ad storage. A purpose is allowed when granted, or in an opt-out
  * jurisdiction unless denied. Order of writes: `mq_aid`, `mq_tp`, `_fbc`.
  */
 export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
@@ -163,10 +163,7 @@ export function touchpointCookies(input: TouchpointInput): TouchpointCookies {
     writes: [],
     setCookies: [],
   };
-  const analytics = allows(
-    choiceOf(input.analytics) ?? choiceOf(input.adStorage),
-    input.jurisdiction,
-  );
+  const analytics = allows(choiceOf(input.analytics), input.jurisdiction);
   if (!analytics && !out.adAllowed) return out;
 
   const domain = cookieDomain(input.domain);
